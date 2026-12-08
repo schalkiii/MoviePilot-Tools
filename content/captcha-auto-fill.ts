@@ -58,8 +58,11 @@ let loggedNoMatch = false
 let loggedWaitInput = false
 let loggedCandidates = false
 
+// 调试开关：默认关闭，排查验证码自动填充时临时改为 true
+const DEBUG = false
+
 function log(...args: unknown[]): void {
-  console.log(TAG, ...args)
+  if (DEBUG) console.debug(TAG, ...args)
 }
 
 export function initCaptchaAutoFill(): void {
