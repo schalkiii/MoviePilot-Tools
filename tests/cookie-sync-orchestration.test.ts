@@ -131,6 +131,21 @@ describe('syncCookieUa 编排', () => {
     expect(state.posts).toHaveLength(0)
   })
 
+  it('登录 Cookie 只落在适配站点地址主机时也能同步', async () => {
+    state.supporting = { 'g.test': { id: 9, name: 'G站', url: 'https://login.g.test/' } }
+    state.sites = [site({ id: 8, domain: 'g.test', url: 'https://h.g.test/', cookie: '' })]
+    state.cookies = { 'login.g.test': [{ name: 'sid', value: 'ok' }] }
+
+    const { syncCookieUa } = await import('../services/cookie-sync')
+    const result = await syncCookieUa('manual')
+
+    expect(result.updated).toBe(1)
+    expect(state.posts[0]).toMatchObject({
+      url: '/api/v1/site/cookie/8/set',
+      body: { cookie: 'sid=ok' },
+    })
+  })
+
   it('服务端返回 success:false 时计入失败明细', async () => {
     state.sites = [site({ id: 7, name: '萝莉', domain: 'x.test', url: 'https://x.test/', cookie: 'sid=old' })]
     state.cookies = { 'x.test': [{ name: 'sid', value: 'new' }] }

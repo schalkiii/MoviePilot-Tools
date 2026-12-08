@@ -315,6 +315,28 @@ function mergeSession(a: BrowserSessionInfo, b: BrowserSessionInfo): BrowserSess
   }
 }
 
+/** 站点 Cookie 采集主机集合：域名 / 地址主机 / 适配域名 / 适配站点地址主机 */
+export function cookieHostsForSite(
+  site: Pick<Site, 'domain' | 'url'>,
+  supportingKeys: Set<string>,
+  supporting: SupportingDict,
+): string[] {
+  const hosts = new Set<string>()
+  const d = siteKeyOf(site.domain)
+  const u = siteKeyOf(site.url)
+  if (d) hosts.add(d)
+  if (u) hosts.add(u)
+  const matched =
+    matchSupportingDomain(site.domain || '', supportingKeys) ||
+    matchSupportingDomain(site.url || '', supportingKeys)
+  if (matched) {
+    hosts.add(matched)
+    const su = siteKeyOf(supportingInfoOf(matched, supporting).url)
+    if (su) hosts.add(su)
+  }
+  return [...hosts]
+}
+
 /** 已配置站：domain / url / supporting 域 多通道取会话 */
 function sessionForConfigured(
   site: Site,
@@ -323,21 +345,8 @@ function sessionForConfigured(
   browserMap: BrowserSessionMap,
 ): BrowserSessionInfo {
   let session = EMPTY_SESSION
-  const candidates = new Set<string>()
-  const d = siteKeyOf(site.domain)
-  const u = siteKeyOf(site.url)
-  if (d) candidates.add(d)
-  if (u) candidates.add(u)
-  const matched =
-    matchSupportingDomain(site.domain || '', supportingKeys) ||
-    matchSupportingDomain(site.url || '', supportingKeys)
-  if (matched) {
-    candidates.add(matched)
-    const su = siteKeyOf(supportingInfoOf(matched, supporting).url)
-    if (su) candidates.add(su)
-  }
-  for (const h of candidates) {
-    session = mergeSession(session, sessionForHost(browserMap, h))
+  for (const host of cookieHostsForSite(site, supportingKeys, supporting)) {
+    session = mergeSession(session, sessionForHost(browserMap, host))
     if (session.hasAuthSession) break
   }
   return session
@@ -647,23 +656,29 @@ export async function overwriteSiteCookie(site: Site): Promise<SetCookieResult> 
 }
 
 /**
- * 采集某站点的浏览器 Cookie 请求头。
- * 站点常见形态是 domain=xloli.cc、url=https://mua.xloli.cc/，登录 Cookie 多为 host-only 落在真实子域，
- * 只读裸域会抓不到登录态；这里把「站点域名」与「站点地址主机」都读一遍再合并，
- * 与列表页 sessionForConfigured 的判定口径保持一致。
+ * 按主机集合采集浏览器 Cookie 请求头，靠后的主机同名项覆盖靠前的。
+ * 列表页判定与后台同步都走这里，避免两套口径。
  */
-export async function collectSiteCookies(
-  site: Pick<Site, 'domain' | 'url'>,
-): Promise<string> {
-  const headers = await Promise.all([
-    site.domain ? getDomainCookies(site.domain) : Promise.resolve(''),
-    site.url ? getDomainCookies(site.url) : Promise.resolve(''),
-  ])
+export async function collectCookiesForHosts(hosts: string[]): Promise<string> {
+  const unique = [...new Set(hosts.map((host) => host.trim()).filter(Boolean))]
+  if (!unique.length) return ''
+  const headers = await Promise.all(unique.map((host) => getDomainCookies(host)))
   const merged = new Map<string, string>()
   for (const header of headers) {
     for (const [name, value] of normalizeCookies(header)) merged.set(name, value)
   }
   return [...merged.entries()].map(([name, value]) => `${name}=${value}`).join('; ')
+}
+
+/**
+ * 采集某站点的浏览器 Cookie 请求头（只按域名与地址主机，不知道适配站点时用）。
+ * 站点常见形态是 domain=xloli.cc、url=https://mua.xloli.cc/，登录 Cookie 多为 host-only 落在真实子域，
+ * 只读裸域会抓不到登录态；后台同步应优先用 collectCookiesForHosts + cookieHostsForSite。
+ */
+export async function collectSiteCookies(
+  site: Pick<Site, 'domain' | 'url'>,
+): Promise<string> {
+  return collectCookiesForHosts([site.domain || '', site.url || ''])
 }
 
 /** 将浏览器 Cookie/UA 同步（更新）到服务器 */

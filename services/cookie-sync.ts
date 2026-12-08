@@ -2,13 +2,16 @@
 // Cookie 和 UA 在每日首次运行及配置的固定间隔到期时更新。
 import { STORAGE_KEYS, storageGet, storageSet } from '../core/storage'
 import {
-  collectSiteCookies,
+  collectCookiesForHosts,
+  cookieHostsForSite,
   fetchSites,
   hasCookieDiff,
   hasUADiff,
+  supportingKeySet,
   syncSiteToServer,
   withSiteDisableStates,
 } from './site-manage'
+import { fetchSupportingSites } from './site-supporting'
 import { ALARM, reconfigureAlarm } from '../core/alarms'
 
 export interface CookieUaConfig {
@@ -97,6 +100,9 @@ export async function syncCookieUa(
 ): Promise<CookieUaSyncResult> {
   // 一次读取公共存储，带上用户设置的“禁用 / 不自动更新”标记
   const sites = await withSiteDisableStates(await fetchSites())
+  // 适配站点字典用于补齐采集主机，与列表页判定用同一套口径
+  const supporting = await fetchSupportingSites()
+  const supportingKeys = supportingKeySet(supporting)
   const ua = globalThis.navigator?.userAgent ?? ''
   const result: CookieUaSyncResult = { updated: 0, skipped: 0, failed: [] }
 
@@ -115,8 +121,10 @@ export async function syncCookieUa(
       result.skipped++
       continue
     }
-    // 站点域名 + 站点地址主机都要读，避免只读裸域漏掉子域上的登录 Cookie
-    const cookie = await collectSiteCookies(site)
+    // 域名、地址主机、适配域名与适配站点地址主机都读，避免漏掉 host-only 登录 Cookie
+    const cookie = await collectCookiesForHosts(
+      cookieHostsForSite(site, supportingKeys, supporting),
+    )
     if (!cookie.trim()) {
       // 浏览器没有该站登录态，跳过，避免把服务器已有 Cookie 清空
       result.skipped++
