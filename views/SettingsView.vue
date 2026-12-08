@@ -2625,8 +2625,18 @@ async function saveCookieUa(): Promise<void> {
 async function onSyncNow(): Promise<void> {
   cookieUaSyncing.value = true
   try {
-    const n = await syncCookieUa('manual')
-    ElMessage.success(`已同步 ${n} 个站点`)
+    const result = await syncCookieUa('manual')
+    if (result.failed.length) {
+      const detail = result.failed
+        .slice(0, 3)
+        .map((item) => `${item.name}：${item.message}`)
+        .join('；')
+      ElMessage.warning(
+        `已同步 ${result.updated} 个站点，失败 ${result.failed.length} 个：${detail}${result.failed.length > 3 ? ' …' : ''}`,
+      )
+    } else {
+      ElMessage.success(`已同步 ${result.updated} 个站点`)
+    }
   } catch (e) {
     ElMessage.error(`同步失败：${String(e)}`)
   } finally {

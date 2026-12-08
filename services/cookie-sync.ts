@@ -1,9 +1,15 @@
 // Cookie/UA 自动更新：读取浏览器各站点 Cookie/UA，同步（覆盖）到 MP 服务器站点配置
 // Cookie 和 UA 在每日首次运行及配置的固定间隔到期时更新。
 import { STORAGE_KEYS, storageGet, storageSet } from '../core/storage'
-import { fetchSites, updateSite } from './site-manage'
+import {
+  collectSiteCookies,
+  fetchSites,
+  hasCookieDiff,
+  hasUADiff,
+  syncSiteToServer,
+  withSiteDisableStates,
+} from './site-manage'
 import { ALARM, reconfigureAlarm } from '../core/alarms'
-import { hostnameOf } from '../utils/url'
 
 export interface CookieUaConfig {
   /** 每日首次打开/扩展启动时自动更新（推荐） */
@@ -34,6 +40,13 @@ const DEFAULT: CookieUaConfig = {
   dailyFirstEnabled: false,
   intervalEnabled: false,
   intervalMinutes: 360,
+}
+
+/** 单次同步结果：成功数、跳过数与失败明细 */
+export interface CookieUaSyncResult {
+  updated: number
+  skipped: number
+  failed: Array<{ name: string; message: string }>
 }
 
 function normalizeIntervalMinutes(value?: number): number {
@@ -78,40 +91,60 @@ export async function markDailyCookieUaUpdated(): Promise<void> {
   await storageSet(STORAGE_KEYS.COOKIE_UA_LAST_DAILY, todayKey())
 }
 
-/** 读取某域下全部 Cookie，拼接为请求头格式字符串 */
-function readCookieString(domain: string): Promise<string> {
-  const host = hostnameOf(domain) || domain.replace(/^https?:\/\//, '').replace(/\/.*$/, '')
-  return new Promise((resolve) => {
-    chrome.cookies.getAll({ url: `https://${host}` }, (cookies) => {
-      resolve((cookies ?? []).map((c) => `${c.name}=${c.value}`).join('; '))
-    })
-  })
-}
-
-/** 立即同步：遍历站点，将浏览器 Cookie/UA 覆盖到服务器，返回更新数量 */
-export async function syncCookieUa(_reason: 'daily' | 'interval' | 'manual' = 'manual'): Promise<number> {
-  const sites = await fetchSites()
+/** 立即同步：遍历站点，将浏览器 Cookie/UA 覆盖到服务器，返回本次同步结果 */
+export async function syncCookieUa(
+  _reason: 'daily' | 'interval' | 'manual' = 'manual',
+): Promise<CookieUaSyncResult> {
+  // 一次读取公共存储，带上用户设置的“禁用 / 不自动更新”标记
+  const sites = await withSiteDisableStates(await fetchSites())
   const ua = globalThis.navigator?.userAgent ?? ''
-  let updated = 0
+  const result: CookieUaSyncResult = { updated: 0, skipped: 0, failed: [] }
+
   for (const site of sites) {
-    if (!site.domain) continue
-    // 跳过禁用 / API 站点
-    if (site.isDisabled || site.apikey || site.token) continue
-    const cookie = await readCookieString(site.domain)
-    if (!cookie) continue
-    if (cookie === site.cookie && (!ua || ua === site.ua)) continue
-    const result = await updateSite({ ...site, cookie, ua: ua || site.ua })
-    if (result.ok) updated++
+    if (!site.domain) {
+      result.skipped++
+      continue
+    }
+    // 跳过用户手动禁用的站点，以及标记为“不自动更新”的站点
+    if (site.isDisabled || site.isUpdateDisabled) {
+      result.skipped++
+      continue
+    }
+    // API 站点没有浏览器 Cookie，不做 Cookie 同步
+    if (site.apikey || site.token) {
+      result.skipped++
+      continue
+    }
+    // 站点域名 + 站点地址主机都要读，避免只读裸域漏掉子域上的登录 Cookie
+    const cookie = await collectSiteCookies(site)
+    if (!cookie.trim()) {
+      // 浏览器没有该站登录态，跳过，避免把服务器已有 Cookie 清空
+      result.skipped++
+      continue
+    }
+    if (!hasCookieDiff(site.cookie, cookie) && !hasUADiff(site.ua, ua)) {
+      result.skipped++
+      continue
+    }
+    // 只写 Cookie/UA，不碰 URL 等字段（整对象 PUT 会被服务端域名查重拦下）
+    const outcome = await syncSiteToServer({ ...site, browserCookies: cookie })
+    if (outcome.ok) result.updated++
+    else
+      result.failed.push({
+        name: site.name || site.domain || String(site.id ?? ''),
+        message: outcome.message || '更新失败',
+      })
   }
-  return updated
+
+  return result
 }
 
 /** 每日首次：若开启且今日未跑过则同步 */
-export async function runDailyCookieUaIfNeeded(): Promise<number | null> {
+export async function runDailyCookieUaIfNeeded(): Promise<CookieUaSyncResult | null> {
   const cfg = await loadCookieUaConfig()
   if (!cfg.dailyFirstEnabled) return null
   if (!(await shouldRunDailyCookieUaUpdate())) return null
-  const n = await syncCookieUa('daily')
+  const result = await syncCookieUa('daily')
   await markDailyCookieUaUpdated()
-  return n
+  return result
 }

@@ -4,7 +4,7 @@ import { ensureOffscreenDocument } from '../core/offscreen'
 import { ALARM, initAlarms, registerAlarmHandler } from '../core/alarms'
 import { STORAGE_KEYS, storageSet } from '../core/storage'
 import { getBackupJobState, acknowledgeBackupJob, markInterruptedBackupJob, runBackupJob, startBackupJob } from '../services/backup-job'
-import { runDailyCookieUaIfNeeded, syncCookieUa } from '../services/cookie-sync'
+import { runDailyCookieUaIfNeeded, syncCookieUa, type CookieUaSyncResult } from '../services/cookie-sync'
 import {
   closeAutoOpenedTabs,
   openAllSites,
@@ -158,7 +158,7 @@ export default defineBackground(() => {
     await runBackupJob('mp', 'scheduled')
   })
   registerAlarmHandler(ALARM.COOKIE_UA_UPDATE, async () => {
-    await syncCookieUa('interval')
+    logCookieUaResult('interval', await syncCookieUa('interval'))
   })
   registerAlarmHandler(ALARM.SITE_AUTO_OPEN, async () => {
     await openAllSites('interval')
@@ -171,13 +171,28 @@ export default defineBackground(() => {
   initAlarms()
 
   // 扩展启动或 Service Worker 唤醒时执行到期的 Cookie/UA 更新和每月开站任务。
-  void runDailyCookieUaIfNeeded().catch((e) =>
-    console.error('[MoviePilot] daily cookie/ua update failed:', e),
-  )
+  void runDailyCookieUaIfNeeded()
+    .then((result) => {
+      if (result) logCookieUaResult('daily', result)
+    })
+    .catch((e) => console.error('[MoviePilot] daily cookie/ua update failed:', e))
   void runMonthlySiteAutoOpenIfNeeded().catch((e) =>
     console.error('[MoviePilot] monthly site auto-open failed:', e),
   )
 })
+
+function logCookieUaResult(reason: string, result: CookieUaSyncResult): void {
+  if (result.failed.length) {
+    console.warn(
+      `[MoviePilot] cookie/ua ${reason} 同步：成功 ${result.updated}，跳过 ${result.skipped}，失败 ${result.failed.length}`,
+      result.failed,
+    )
+    return
+  }
+  console.info(
+    `[MoviePilot] cookie/ua ${reason} 同步：成功 ${result.updated}，跳过 ${result.skipped}`,
+  )
+}
 
 function initPageFilePickerBridge(): void {
   const tasks = new Map<

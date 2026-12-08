@@ -64,6 +64,8 @@ export async function fetchSites(): Promise<Site[]> {
 export interface SiteApiOutcome {
   ok: boolean
   message?: string
+  /** HTTP 状态码，用于判断接口是否存在于当前服务端版本 */
+  status?: number
 }
 
 function readApiMessage(data: unknown): string {
@@ -73,10 +75,15 @@ function readApiMessage(data: unknown): string {
 }
 
 /** HTTP 成功且未显式 success:false 才算业务成功 */
-function siteMutationOutcome(res: { ok: boolean; data: unknown }): SiteApiOutcome {
+function siteMutationOutcome(res: {
+  ok: boolean
+  status?: number
+  data: unknown
+}): SiteApiOutcome {
   if (!res.ok) {
     return {
       ok: false,
+      status: res.status,
       message: readApiMessage(res.data) || '请求失败',
     }
   }
@@ -86,16 +93,35 @@ function siteMutationOutcome(res: { ok: boolean; data: unknown }): SiteApiOutcom
     if (success === false) {
       return {
         ok: false,
+        status: res.status,
         message: readApiMessage(body) || '操作失败',
       }
     }
   }
-  return { ok: true, message: readApiMessage(body) || undefined }
+  return { ok: true, status: res.status, message: readApiMessage(body) || undefined }
 }
 
 export async function updateSite(site: Site): Promise<SiteApiOutcome> {
   // 更新站点使用 `PUT /api/v1/site/`，站点 ID 放在请求体中。
   const res = await api.put('/api/v1/site/', site)
+  return siteMutationOutcome(res)
+}
+
+/**
+ * 仅写回 Cookie / UA。
+ * MP V3 会把 URL 重新解析成域名再查重，整对象 PUT 在“同域名多行”或“URL 主机名撞其他站点域名”时
+ * 必然返回“站点已存在”，导致 Cookie 永远同步不进去。这里改用只改 Cookie/UA 的接口，不动其余字段。
+ */
+export async function setSiteCookie(
+  site: Site,
+  cookie: string,
+  ua?: string,
+): Promise<SiteApiOutcome> {
+  if (!site.id) return { ok: false, status: 0, message: '站点缺少 ID，无法写入 Cookie' }
+  const res = await api.post(`/api/v1/site/cookie/${site.id}/set`, {
+    cookie,
+    ua: ua || undefined,
+  })
   return siteMutationOutcome(res)
 }
 
@@ -620,17 +646,48 @@ export async function overwriteSiteCookie(site: Site): Promise<SetCookieResult> 
   return setDomainCookies(site.url, parseCookies(site.cookie))
 }
 
+/**
+ * 采集某站点的浏览器 Cookie 请求头。
+ * 站点常见形态是 domain=xloli.cc、url=https://mua.xloli.cc/，登录 Cookie 多为 host-only 落在真实子域，
+ * 只读裸域会抓不到登录态；这里把「站点域名」与「站点地址主机」都读一遍再合并，
+ * 与列表页 sessionForConfigured 的判定口径保持一致。
+ */
+export async function collectSiteCookies(
+  site: Pick<Site, 'domain' | 'url'>,
+): Promise<string> {
+  const headers = await Promise.all([
+    site.domain ? getDomainCookies(site.domain) : Promise.resolve(''),
+    site.url ? getDomainCookies(site.url) : Promise.resolve(''),
+  ])
+  const merged = new Map<string, string>()
+  for (const header of headers) {
+    for (const [name, value] of normalizeCookies(header)) merged.set(name, value)
+  }
+  return [...merged.entries()].map(([name, value]) => `${name}=${value}`).join('; ')
+}
+
 /** 将浏览器 Cookie/UA 同步（更新）到服务器 */
 export async function syncSiteToServer(site: Site): Promise<SiteApiOutcome> {
   const browserUA = globalThis.navigator?.userAgent ?? ''
   const isApi = !!(site.apikey || site.token)
   let cookie = site.browserCookies?.trim()
   if (!cookie) {
-    cookie = await getDomainCookies(site.url || site.domain || '')
+    cookie = await collectSiteCookies(site)
   }
+  const nextCookie = cookie || site.cookie || ''
+  const nextUa = browserUA || site.ua
+
+  // API 站点没有浏览器 Cookie，只回写 UA，仍走整对象更新。
+  if (!isApi && site.id) {
+    const result = await setSiteCookie(site, nextCookie, nextUa)
+    // 老版本 MoviePilot 没有 Cookie 专用接口时回退到整对象更新。
+    if (result.ok || (result.status !== 404 && result.status !== 405)) return result
+    return updateSite({ ...site, cookie: nextCookie, ua: nextUa })
+  }
+
   const updateData: Site = isApi
     ? { ...site, ua: browserUA || site.ua }
-    : { ...site, cookie: cookie || site.cookie, ua: browserUA || site.ua }
+    : { ...site, cookie: nextCookie, ua: nextUa }
   return updateSite(updateData)
 }
 
