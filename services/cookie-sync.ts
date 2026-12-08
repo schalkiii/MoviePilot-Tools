@@ -153,6 +153,7 @@ export async function runDailyCookieUaIfNeeded(): Promise<CookieUaSyncResult | n
   if (!cfg.dailyFirstEnabled) return null
   if (!(await shouldRunDailyCookieUaUpdate())) return null
   const result = await syncCookieUa('daily')
-  await markDailyCookieUaUpdated()
+  // 有失败项就不落「今天已跑」标记，当天再次启动或定时任务会继续重试
+  if (!result.failed.length) await markDailyCookieUaUpdated()
   return result
 }

@@ -7,6 +7,7 @@ const state = vi.hoisted(() => ({
   cookies: {} as Record<string, Array<{ name: string; value: string }>>,
   posts: [] as Array<{ url: string; body: Record<string, unknown> }>,
   postResult: null as unknown,
+  storage: {} as Record<string, unknown>,
 }))
 
 vi.mock('../core/http', () => ({
@@ -46,6 +47,19 @@ vi.mock('../core/private-vault', () => ({
   }),
 }))
 
+vi.mock('../core/storage', () => ({
+  STORAGE_KEYS: { COOKIE_UA_CONFIG: 'cookieUaConfig', COOKIE_UA_LAST_DAILY: 'cookieUaLastDaily' },
+  storageGet: vi.fn(async (key: string) => state.storage[key]),
+  storageSet: vi.fn(async (key: string, value: unknown) => {
+    state.storage[key] = value
+  }),
+}))
+
+vi.mock('../core/alarms', () => ({
+  ALARM: { COOKIE_UA_UPDATE: 'cookieUaUpdate' },
+  reconfigureAlarm: vi.fn(async () => undefined),
+}))
+
 function site(partial: Record<string, unknown>): Record<string, unknown> {
   return {
     name: '站点',
@@ -80,6 +94,7 @@ beforeEach(() => {
   state.cookies = {}
   state.posts = []
   state.postResult = null
+  state.storage = {}
   vi.stubGlobal('navigator', { userAgent: 'UA-TEST' })
   installChrome()
 })
@@ -156,5 +171,62 @@ describe('syncCookieUa 编排', () => {
 
     expect(result.updated).toBe(0)
     expect(result.failed).toEqual([{ name: '萝莉', message: 'x.test 站点已存在' }])
+  })
+})
+
+describe('runDailyCookieUaIfNeeded', () => {
+  const enabled = { dailyFirstEnabled: true, intervalEnabled: false, intervalMinutes: 360 }
+
+  it('开关关闭时直接返回，不访问站点', async () => {
+    state.storage = {
+      cookieUaConfig: { dailyFirstEnabled: false, intervalEnabled: false, intervalMinutes: 360 },
+    }
+    state.sites = [site({ id: 1, domain: 'a.test', url: 'https://a.test/', cookie: '' })]
+
+    const { runDailyCookieUaIfNeeded } = await import('../services/cookie-sync')
+    await expect(runDailyCookieUaIfNeeded()).resolves.toBeNull()
+    expect(state.posts).toHaveLength(0)
+  })
+
+  it('今天已跑过时不重复执行', async () => {
+    const today = new Date()
+    const key = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(
+      today.getDate(),
+    ).padStart(2, '0')}`
+    state.storage = { cookieUaConfig: enabled, cookieUaLastDaily: key }
+    state.sites = [site({ id: 1, domain: 'a.test', url: 'https://a.test/', cookie: 'sid=old' })]
+    state.cookies = { 'a.test': [{ name: 'sid', value: 'new' }] }
+
+    const { runDailyCookieUaIfNeeded } = await import('../services/cookie-sync')
+    await expect(runDailyCookieUaIfNeeded()).resolves.toBeNull()
+    expect(state.posts).toHaveLength(0)
+  })
+
+  it('跨日执行成功后写入当天标记', async () => {
+    state.storage = { cookieUaConfig: enabled, cookieUaLastDaily: '2000-01-01' }
+    state.sites = [site({ id: 1, domain: 'a.test', url: 'https://a.test/', cookie: 'sid=old' })]
+    state.cookies = { 'a.test': [{ name: 'sid', value: 'new' }] }
+
+    const { runDailyCookieUaIfNeeded } = await import('../services/cookie-sync')
+    const result = await runDailyCookieUaIfNeeded()
+
+    expect(result?.updated).toBe(1)
+    expect(state.storage.cookieUaLastDaily).not.toBe('2000-01-01')
+  })
+
+  it('有失败项时不写当天标记，允许当天重试', async () => {
+    state.storage = { cookieUaConfig: enabled, cookieUaLastDaily: '2000-01-01' }
+    state.sites = [site({ id: 2, domain: 'b.test', url: 'https://b.test/', cookie: 'sid=old' })]
+    state.cookies = { 'b.test': [{ name: 'sid', value: 'new' }] }
+    state.postResult = { ok: true, status: 200, data: { success: false, message: 'b.test 站点已存在' } }
+
+    const { runDailyCookieUaIfNeeded, shouldRunDailyCookieUaUpdate } = await import(
+      '../services/cookie-sync'
+    )
+    const result = await runDailyCookieUaIfNeeded()
+
+    expect(result?.failed).toHaveLength(1)
+    expect(state.storage.cookieUaLastDaily).toBe('2000-01-01')
+    await expect(shouldRunDailyCookieUaUpdate()).resolves.toBe(true)
   })
 })
