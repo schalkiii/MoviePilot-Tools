@@ -28,16 +28,7 @@ import {
   type BrowserSessionMap,
   type SetCookieResult,
 } from '../utils/cookie'
-
-function unwrapSites(data: unknown): Site[] {
-  if (Array.isArray(data)) return data as Site[]
-  if (data && typeof data === 'object') {
-    const obj = data as Record<string, unknown>
-    if (Array.isArray(obj.data)) return obj.data as Site[]
-    if (Array.isArray(obj.items)) return obj.items as Site[]
-  }
-  return []
-}
+import { asArray } from '../utils/api-array'
 
 export async function loadStoredSites(): Promise<Site[]> {
   const sites = (await getPrivateStore()).sites
@@ -53,7 +44,7 @@ async function saveStoredSites(sites: Site[]): Promise<void> {
 export async function fetchSites(): Promise<Site[]> {
   const res = await api.get<unknown>('/api/v1/site/')
   if (res.ok) {
-    const sites = unwrapSites(res.data)
+    const sites = asArray<Site>(res.data)
     await saveStoredSites(sites)
     return sites
   }

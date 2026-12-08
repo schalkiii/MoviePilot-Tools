@@ -1,16 +1,7 @@
 // 站点数据服务：连接统计、用户数据、映射、图标
 import { api } from '../core/http'
 import type { SiteConnectionStat, SiteUserData } from '../core/types'
-
-function asArray<T>(data: unknown): T[] {
-  if (Array.isArray(data)) return data as T[]
-  if (data && typeof data === 'object') {
-    const obj = data as Record<string, unknown>
-    if (Array.isArray(obj.data)) return obj.data as T[]
-    if (Array.isArray(obj.items)) return obj.items as T[]
-  }
-  return []
-}
+import { asArray } from '../utils/api-array'
 
 
 

@@ -7,16 +7,7 @@ import type {
   AddDownloadRequest,
   AddTorrentIn,
 } from '../core/types'
-
-function asArray<T>(data: unknown): T[] {
-  if (Array.isArray(data)) return data as T[]
-  if (data && typeof data === 'object') {
-    const obj = data as Record<string, unknown>
-    if (Array.isArray(obj.data)) return obj.data as T[]
-    if (Array.isArray(obj.items)) return obj.items as T[]
-  }
-  return []
-}
+import { asArray } from '../utils/api-array'
 
 export async function fetchClients(): Promise<DownloadClient[]> {
   const res = await api.get<unknown>('/api/v1/download/clients')
