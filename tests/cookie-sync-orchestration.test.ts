@@ -130,6 +130,13 @@ describe('syncCookieUa 编排', () => {
     expect(result.updated).toBe(1)
     expect(result.failed).toEqual([])
     expect(result.skipped).toBe(5)
+    expect(result.skippedDetail).toEqual({
+      disabled: 1,
+      updateDisabled: 1,
+      api: 1,
+      noCookie: 1,
+      noDiff: 1,
+    })
     expect(state.posts).toHaveLength(1)
     expect(state.posts[0].url).toBe('/api/v1/site/cookie/5/set')
     expect(state.posts[0].body).toMatchObject({ cookie: 'sid=new', ua: 'UA-TEST' })

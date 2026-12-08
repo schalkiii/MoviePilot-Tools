@@ -2635,7 +2635,11 @@ async function onSyncNow(): Promise<void> {
         `已同步 ${result.updated} 个站点，失败 ${result.failed.length} 个：${detail}${result.failed.length > 3 ? ' …' : ''}`,
       )
     } else {
-      ElMessage.success(`已同步 ${result.updated} 个站点`)
+      const d = result.skippedDetail
+      const skipText = result.skipped
+        ? `，跳过 ${result.skipped} 个（禁用 ${d.disabled}、不自动更新 ${d.updateDisabled}、接口站 ${d.api}、无登录态 ${d.noCookie}、无差异 ${d.noDiff}）`
+        : ''
+      ElMessage.success(`已同步 ${result.updated} 个站点${skipText}`)
     }
   } catch (e) {
     ElMessage.error(`同步失败：${String(e)}`)

@@ -202,6 +202,11 @@ export function isApiSite(s: Pick<Site, 'apikey' | 'token'> | undefined | null):
   return !!(s.apikey || s.token)
 }
 
+/** 站点展示名：优先名称，其次域名，最后 ID */
+export function siteLabel(s: Pick<Site, 'name' | 'domain' | 'id'>): string {
+  return s.name || s.domain || String(s.id ?? '')
+}
+
 /** supporting 域名集合（siteKey 规范化） */
 export function supportingKeySet(
   supporting: SupportingDict,

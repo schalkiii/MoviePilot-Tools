@@ -630,6 +630,7 @@ import {
   migrateSiteFilters,
   DEFAULT_SITE_FILTERS,
   isApiSite,
+  siteLabel,
   type SiteFilterKey,
   type SupportingDict,
 } from '../services/site-manage'
@@ -1056,9 +1057,9 @@ async function overwriteAll(): Promise<void> {
     try {
       const res = await overwriteSiteCookie(s)
       if (res.ok) ok++
-      else fails.push(`${s.name || s.domain || s.id}: ${res.failed.join(', ') || '未知'}`)
+      else fails.push(`${siteLabel(s)}: ${res.failed.join(', ') || '未知'}`)
     } catch {
-      fails.push(`${s.name || s.domain || s.id || ''}`)
+      fails.push(siteLabel(s))
     }
   }
   await refresh()
@@ -1089,9 +1090,9 @@ async function updateAll(): Promise<void> {
     try {
       const result = await syncSiteToServer(s)
       if (result.ok) ok++
-      else fails.push(`${s.name || s.domain || s.id}: ${result.message || '更新失败'}`)
+      else fails.push(`${siteLabel(s)}: ${result.message || '更新失败'}`)
     } catch {
-      fails.push(`${s.name || s.domain || s.id || ''}: 更新失败`)
+      fails.push(`${siteLabel(s)}: 更新失败`)
     }
   }
   await refresh()

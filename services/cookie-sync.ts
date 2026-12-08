@@ -7,6 +7,7 @@ import {
   fetchSites,
   hasCookieDiff,
   hasUADiff,
+  siteLabel,
   supportingKeySet,
   syncSiteToServer,
   withSiteDisableStates,
@@ -45,10 +46,20 @@ const DEFAULT: CookieUaConfig = {
   intervalMinutes: 360,
 }
 
+/** 跳过原因计数：禁用、不自动更新、API 站点、浏览器无登录态、无差异 */
+export interface CookieUaSkipDetail {
+  disabled: number
+  updateDisabled: number
+  api: number
+  noCookie: number
+  noDiff: number
+}
+
 /** 单次同步结果：成功数、跳过数与失败明细 */
 export interface CookieUaSyncResult {
   updated: number
   skipped: number
+  skippedDetail: CookieUaSkipDetail
   failed: Array<{ name: string; message: string }>
 }
 
@@ -104,21 +115,34 @@ export async function syncCookieUa(
   const supporting = await fetchSupportingSites()
   const supportingKeys = supportingKeySet(supporting)
   const ua = globalThis.navigator?.userAgent ?? ''
-  const result: CookieUaSyncResult = { updated: 0, skipped: 0, failed: [] }
+  const result: CookieUaSyncResult = {
+    updated: 0,
+    skipped: 0,
+    skippedDetail: { disabled: 0, updateDisabled: 0, api: 0, noCookie: 0, noDiff: 0 },
+    failed: [],
+  }
+  const skip = (reason: keyof CookieUaSkipDetail): void => {
+    result.skipped++
+    result.skippedDetail[reason]++
+  }
 
   for (const site of sites) {
     if (!site.domain) {
-      result.skipped++
+      skip('noCookie')
       continue
     }
     // 跳过用户手动禁用的站点，以及标记为“不自动更新”的站点
-    if (site.isDisabled || site.isUpdateDisabled) {
-      result.skipped++
+    if (site.isDisabled) {
+      skip('disabled')
+      continue
+    }
+    if (site.isUpdateDisabled) {
+      skip('updateDisabled')
       continue
     }
     // API 站点没有浏览器 Cookie，不做 Cookie 同步
     if (site.apikey || site.token) {
-      result.skipped++
+      skip('api')
       continue
     }
     // 域名、地址主机、适配域名与适配站点地址主机都读，避免漏掉 host-only 登录 Cookie
@@ -127,11 +151,11 @@ export async function syncCookieUa(
     )
     if (!cookie.trim()) {
       // 浏览器没有该站登录态，跳过，避免把服务器已有 Cookie 清空
-      result.skipped++
+      skip('noCookie')
       continue
     }
     if (!hasCookieDiff(site.cookie, cookie) && !hasUADiff(site.ua, ua)) {
-      result.skipped++
+      skip('noDiff')
       continue
     }
     // 只写 Cookie/UA，不碰 URL 等字段（整对象 PUT 会被服务端域名查重拦下）
@@ -139,7 +163,7 @@ export async function syncCookieUa(
     if (outcome.ok) result.updated++
     else
       result.failed.push({
-        name: site.name || site.domain || String(site.id ?? ''),
+        name: siteLabel(site),
         message: outcome.message || '更新失败',
       })
   }
