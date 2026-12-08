@@ -29,6 +29,12 @@ jobs:
       - name: 安装依赖
         run: npm ci
 
+      - name: 运行测试与静态检查
+        run: |
+          npm run lint
+          npx tsc --noEmit
+          npm test
+
       - name: 创建发布目录
         run: mkdir -p keys release
 
