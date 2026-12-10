@@ -5,6 +5,7 @@ import type { SiteFilterKey } from '../core/storage-contracts'
 import type {
   BrowserSessionInfo,
   Site,
+  SiteDomainAlias,
   SiteRow,
   SiteStatus,
   SiteSupportingInfo,
@@ -19,16 +20,29 @@ import {
   clearDomainCookies,
   parseCookies,
   normalizeCookies,
+  serializeCookieMap,
   siteKeyOf,
+  exactHostOf,
   expandDomainKeys,
+  sessionForExactUrlOrHost,
   sessionForHost,
   hasConfiguredCookieNameMatch,
+  hasValidBrowserSession,
   filterMeaningfulCookies,
   isAuthCookieName,
   type BrowserSessionMap,
   type SetCookieResult,
 } from '../utils/cookie'
-import { asArray } from '../utils/api-array'
+
+function unwrapSites(data: unknown): Site[] {
+  if (Array.isArray(data)) return data as Site[]
+  if (data && typeof data === 'object') {
+    const obj = data as Record<string, unknown>
+    if (Array.isArray(obj.data)) return obj.data as Site[]
+    if (Array.isArray(obj.items)) return obj.items as Site[]
+  }
+  return []
+}
 
 export async function loadStoredSites(): Promise<Site[]> {
   const sites = (await getPrivateStore()).sites
@@ -44,7 +58,7 @@ async function saveStoredSites(sites: Site[]): Promise<void> {
 export async function fetchSites(): Promise<Site[]> {
   const res = await api.get<unknown>('/api/v1/site/')
   if (res.ok) {
-    const sites = asArray<Site>(res.data)
+    const sites = unwrapSites(res.data)
     await saveStoredSites(sites)
     return sites
   }
@@ -55,8 +69,6 @@ export async function fetchSites(): Promise<Site[]> {
 export interface SiteApiOutcome {
   ok: boolean
   message?: string
-  /** HTTP 状态码，用于判断接口是否存在于当前服务端版本 */
-  status?: number
 }
 
 function readApiMessage(data: unknown): string {
@@ -66,15 +78,10 @@ function readApiMessage(data: unknown): string {
 }
 
 /** HTTP 成功且未显式 success:false 才算业务成功 */
-function siteMutationOutcome(res: {
-  ok: boolean
-  status?: number
-  data: unknown
-}): SiteApiOutcome {
+function siteMutationOutcome(res: { ok: boolean; data: unknown }): SiteApiOutcome {
   if (!res.ok) {
     return {
       ok: false,
-      status: res.status,
       message: readApiMessage(res.data) || '请求失败',
     }
   }
@@ -84,40 +91,32 @@ function siteMutationOutcome(res: {
     if (success === false) {
       return {
         ok: false,
-        status: res.status,
         message: readApiMessage(body) || '操作失败',
       }
     }
   }
-  return { ok: true, status: res.status, message: readApiMessage(body) || undefined }
+  return { ok: true, message: readApiMessage(body) || undefined }
+}
+
+function stripSiteRuntimeFields(site: Site | Omit<Site, 'id'>): Record<string, unknown> {
+  const payload: Record<string, unknown> = { ...site }
+  delete payload.browserCookies
+  delete payload.cookieDiff
+  delete payload.uaDiff
+  delete payload.status
+  delete payload.isDisabled
+  delete payload.isUpdateDisabled
+  return payload
 }
 
 export async function updateSite(site: Site): Promise<SiteApiOutcome> {
   // 更新站点使用 `PUT /api/v1/site/`，站点 ID 放在请求体中。
-  const res = await api.put('/api/v1/site/', site)
-  return siteMutationOutcome(res)
-}
-
-/**
- * 仅写回 Cookie / UA。
- * MP V3 会把 URL 重新解析成域名再查重，整对象 PUT 在“同域名多行”或“URL 主机名撞其他站点域名”时
- * 必然返回“站点已存在”，导致 Cookie 永远同步不进去。这里改用只改 Cookie/UA 的接口，不动其余字段。
- */
-export async function setSiteCookie(
-  site: Site,
-  cookie: string,
-  ua?: string,
-): Promise<SiteApiOutcome> {
-  if (!site.id) return { ok: false, status: 0, message: '站点缺少 ID，无法写入 Cookie' }
-  const res = await api.post(`/api/v1/site/cookie/${site.id}/set`, {
-    cookie,
-    ua: ua || undefined,
-  })
+  const res = await api.put('/api/v1/site/', stripSiteRuntimeFields(site))
   return siteMutationOutcome(res)
 }
 
 export async function createSite(site: Omit<Site, 'id'>): Promise<SiteApiOutcome> {
-  const res = await api.post('/api/v1/site/', site)
+  const res = await api.post('/api/v1/site/', stripSiteRuntimeFields(site))
   return siteMutationOutcome(res)
 }
 
@@ -156,10 +155,23 @@ export function hasCookieDiff(serverCookie?: string, browserCookie?: string): bo
   return false
 }
 
-export function hasUADiff(serverUA?: string, browserUA?: string): boolean {
-  const s = (serverUA ?? '').trim()
-  const b = (browserUA ?? '').trim()
+function normalizeUA(ua?: string): string {
+  return (ua ?? '').replace(/\s+/g, ' ').trim()
+}
+
+export function hasUADiff(
+  serverUA?: string,
+  browserUA?: string,
+  options: { isApi?: boolean; serverCookie?: string } = {},
+): boolean {
+  const s = normalizeUA(serverUA)
+  const b = normalizeUA(browserUA)
   if (!s && !b) return false
+  if (!b) return false
+  // 纯 API 站点（未配置 Cookie）且服务端未设置 UA 时，不强制提示 UA 差异
+  if (options.isApi && !s && !(options.serverCookie ?? '').trim()) {
+    return false
+  }
   return s !== b
 }
 
@@ -191,11 +203,6 @@ export const DEFAULT_SITE_FILTERS: Record<SiteFilterKey, boolean> = {
 export function isApiSite(s: Pick<Site, 'apikey' | 'token'> | undefined | null): boolean {
   if (!s) return false
   return !!(s.apikey || s.token)
-}
-
-/** 站点展示名：优先名称，其次域名，最后 ID */
-export function siteLabel(s: Pick<Site, 'name' | 'domain' | 'id'>): string {
-  return s.name || s.domain || String(s.id ?? '')
 }
 
 /** supporting 域名集合（siteKey 规范化） */
@@ -300,52 +307,87 @@ export function isSupportingCovered(
 }
 
 function mergeSession(a: BrowserSessionInfo, b: BrowserSessionInfo): BrowserSessionInfo {
-  const names = [...a.names, ...b.names]
-  const cookieHeader = [a.cookieHeader, b.cookieHeader].filter(Boolean).join('; ')
-  const hasAuthSession = a.hasAuthSession || b.hasAuthSession
+  const mergedMap = normalizeCookies(a.cookieHeader)
+  for (const [k, v] of normalizeCookies(b.cookieHeader)) {
+    mergedMap.set(k, v)
+  }
+  const names = [...mergedMap.keys()]
+  const cookieHeader = serializeCookieMap(mergedMap)
+  const hasAuthSession = a.hasAuthSession || b.hasAuthSession || names.some(isAuthCookieName)
   return {
     cookieHeader,
     names,
     hasAuthSession,
-    hasTrace: hasAuthSession || a.hasTrace || b.hasTrace,
+    hasTrace: hasAuthSession || a.hasTrace || b.hasTrace || names.length > 0,
   }
 }
 
-/** 站点 Cookie 采集主机集合：域名 / 地址主机 / 适配域名 / 适配站点地址主机 */
-export function cookieHostsForSite(
-  site: Pick<Site, 'domain' | 'url'>,
-  supportingKeys: Set<string>,
-  supporting: SupportingDict,
-): string[] {
-  const hosts = new Set<string>()
-  const d = siteKeyOf(site.domain)
-  const u = siteKeyOf(site.url)
-  if (d) hosts.add(d)
-  if (u) hosts.add(u)
-  const matched =
-    matchSupportingDomain(site.domain || '', supportingKeys) ||
-    matchSupportingDomain(site.url || '', supportingKeys)
-  if (matched) {
-    hosts.add(matched)
-    const su = siteKeyOf(supportingInfoOf(matched, supporting).url)
-    if (su) hosts.add(su)
-  }
-  return [...hosts]
+function isEffectiveSiteSession(site: Site, info: BrowserSessionInfo): boolean {
+  return (
+    info.hasAuthSession ||
+    hasValidBrowserSession(info.cookieHeader) ||
+    hasConfiguredCookieNameMatch(site.cookie, info.cookieHeader)
+  )
 }
 
-/** 已配置站：domain / url / supporting 域 多通道取会话 */
+/**
+ * 按严格主从顺序为已配置站点选取单个有效目标主机的会话，禁止混杂不同兄弟子域的旧 Cookie：
+ * 1) 优先取 `site.url` 精确主机名（自动继承父域共享 Cookie 且子域同名键优先）；
+ * 2) 回退检查 `site.url` 的 `www.` 对偶主机名；
+ * 3) 回退检查用户为该站点绑定的自定义备用域名；
+ * 4) 最后回退检查 `site.domain` 与 `supporting` 默认地址。
+ */
 function sessionForConfigured(
   site: Site,
   supportingKeys: Set<string>,
   supporting: SupportingDict,
   browserMap: BrowserSessionMap,
+  customAliases: SiteDomainAlias[] = [],
 ): BrowserSessionInfo {
-  let session = EMPTY_SESSION
-  for (const host of cookieHostsForSite(site, supportingKeys, supporting)) {
-    session = mergeSession(session, sessionForHost(browserMap, host))
-    if (session.hasAuthSession) break
+  let primaryTrace: BrowserSessionInfo = EMPTY_SESSION
+
+  if (site.url?.trim()) {
+    const exactPrimary = sessionForExactUrlOrHost(browserMap, site.url)
+    primaryTrace = exactPrimary
+    if (isEffectiveSiteSession(site, exactPrimary)) return exactPrimary
+
+    const withWwwPair = sessionForHost(browserMap, exactHostOf(site.url))
+    if (withWwwPair.cookieHeader && !primaryTrace.cookieHeader) primaryTrace = withWwwPair
+    if (isEffectiveSiteSession(site, withWwwPair)) return withWwwPair
   }
-  return session
+
+  if (site.id) {
+    const aliases = customAliases.filter((item) => String(item.siteId) === String(site.id))
+    for (const alias of aliases) {
+      const exactAlias = sessionForExactUrlOrHost(browserMap, alias.domain)
+      if (isEffectiveSiteSession(site, exactAlias)) return exactAlias
+      const hostAlias = sessionForHost(browserMap, alias.domain)
+      if (isEffectiveSiteSession(site, hostAlias)) return hostAlias
+    }
+  }
+
+  const fallbackTargets: string[] = []
+  if (site.domain?.trim()) fallbackTargets.push(site.domain.trim())
+  const matched =
+    matchSupportingDomain(site.domain || '', supportingKeys) ||
+    matchSupportingDomain(site.url || '', supportingKeys)
+  if (matched) {
+    const supUrl = supportingInfoOf(matched, supporting).url
+    if (supUrl) fallbackTargets.push(supUrl)
+    fallbackTargets.push(matched)
+  }
+
+  for (const target of fallbackTargets) {
+    const exactInfo = sessionForExactUrlOrHost(browserMap, target)
+    if (exactInfo.cookieHeader && !primaryTrace.cookieHeader) primaryTrace = exactInfo
+    if (isEffectiveSiteSession(site, exactInfo)) return exactInfo
+
+    const hostInfo = sessionForHost(browserMap, target)
+    if (hostInfo.cookieHeader && !primaryTrace.cookieHeader) primaryTrace = hostInfo
+    if (isEffectiveSiteSession(site, hostInfo)) return hostInfo
+  }
+
+  return primaryTrace
 }
 
 /**
@@ -419,7 +461,8 @@ export function evalSiteFlags(input: {
     flags.notLoggedIn = !isApi && !hasAuthSession
     flags.cookieDiff =
       !isApi && !flags.notLoggedIn && hasCookieDiff(serverCookie, browserCookie)
-    flags.uaDiff = !flags.notLoggedIn && hasUADiff(serverUA, browserUA)
+    flags.uaDiff =
+      !flags.notLoggedIn && hasUADiff(serverUA, browserUA, { isApi, serverCookie })
     flags.notAdded = false
     flags.notOwned = false
   } else {
@@ -567,6 +610,7 @@ export function buildSiteRows(input: {
   browserMap: BrowserSessionMap
   browserUA?: string
   expandNotOwned?: boolean
+  customAliases?: SiteDomainAlias[]
 }): SiteRow[] {
   const {
     configured,
@@ -574,6 +618,7 @@ export function buildSiteRows(input: {
     browserMap,
     browserUA = typeof navigator !== 'undefined' ? navigator.userAgent : '',
     expandNotOwned = false,
+    customAliases = [],
   } = input
   const sKeys = supportingKeySet(supporting)
   const coverage = buildConfiguredCoverage(configured, sKeys, supporting)
@@ -582,7 +627,7 @@ export function buildSiteRows(input: {
   const virtualSeen = new Set<string>()
 
   for (const site of configured) {
-    const session = sessionForConfigured(site, sKeys, supporting, browserMap)
+    const session = sessionForConfigured(site, sKeys, supporting, browserMap, customAliases)
     rows.push(makeConfiguredRow(site, sKeys, supporting, session, browserUA))
   }
 
@@ -645,60 +690,124 @@ export function migrateSiteFilters(raw: unknown): Record<SiteFilterKey, boolean>
 }
 
 // 浏览器与服务器同步
-/** 将服务器 Cookie 覆盖写入浏览器 */
+/** 将服务器 Cookie 精确覆盖写入浏览器，并清理目标站点多余残留鉴权 Cookie */
 export async function overwriteSiteCookie(site: Site): Promise<SetCookieResult> {
   if (!site.cookie || !site.url) return { ok: false, failed: [] }
-  return setDomainCookies(site.url, parseCookies(site.cookie))
+  return setDomainCookies(site.url, parseCookies(site.cookie), {
+    pruneExtraAuthCookies: true,
+  })
 }
 
 /**
- * 按主机集合采集浏览器 Cookie 请求头，靠后的主机同名项覆盖靠前的。
- * 列表页判定与后台同步都走这里，避免两套口径。
+ * 按站点主地址、www 对偶域、自定义备用域名及站点根域顺序解析浏览器当前有效 Cookie 头。
  */
-export async function collectCookiesForHosts(hosts: string[]): Promise<string> {
-  const unique = [...new Set(hosts.map((host) => host.trim()).filter(Boolean))]
-  if (!unique.length) return ''
-  const headers = await Promise.all(unique.map((host) => getDomainCookies(host)))
-  const merged = new Map<string, string>()
-  for (const header of headers) {
-    for (const [name, value] of normalizeCookies(header)) merged.set(name, value)
-  }
-  return [...merged.entries()].map(([name, value]) => `${name}=${value}`).join('; ')
-}
-
-/**
- * 采集某站点的浏览器 Cookie 请求头（只按域名与地址主机，不知道适配站点时用）。
- * 站点常见形态是 domain=xloli.cc、url=https://mua.xloli.cc/，登录 Cookie 多为 host-only 落在真实子域，
- * 只读裸域会抓不到登录态；后台同步应优先用 collectCookiesForHosts + cookieHostsForSite。
- */
-export async function collectSiteCookies(
-  site: Pick<Site, 'domain' | 'url'>,
+export async function resolveEffectiveSiteBrowserCookie(
+  site: Site,
+  customAliases: SiteDomainAlias[] = [],
 ): Promise<string> {
-  return collectCookiesForHosts([site.domain || '', site.url || ''])
+  const targets: string[] = []
+  if (site.url?.trim()) {
+    targets.push(site.url.trim())
+    const h = exactHostOf(site.url)
+    if (h && !h.startsWith('www.') && h.split('.').length === 2) {
+      targets.push(`https://www.${h}/`)
+    } else if (h.startsWith('www.')) {
+      targets.push(`https://${h.slice(4)}/`)
+    }
+  }
+  if (site.id) {
+    for (const alias of customAliases) {
+      if (String(alias.siteId) === String(site.id) && alias.domain) {
+        targets.push(alias.domain)
+      }
+    }
+  }
+  if (site.domain?.trim()) targets.push(site.domain.trim())
+
+  let fallbackTrace = ''
+  for (const target of targets) {
+    const raw = await getDomainCookies(target)
+    if (!raw) continue
+    if (!fallbackTrace) fallbackTrace = raw
+    if (hasValidBrowserSession(raw) || hasConfiguredCookieNameMatch(site.cookie, raw)) {
+      return raw
+    }
+  }
+
+  // 适配站点把登录入口放在独立域名时，主地址可能只有游客 Cookie；再按适配字典补一轮
+  try {
+    const supporting = await fetchSupportingSites()
+    const keys = supportingKeySet(supporting)
+    const matched =
+      matchSupportingDomain(site.domain || '', keys) || matchSupportingDomain(site.url || '', keys)
+    if (matched) {
+      const extra = [matched]
+      const supUrl = supportingInfoOf(matched, supporting).url
+      if (supUrl) extra.push(supUrl)
+      for (const target of extra) {
+        const raw = await getDomainCookies(target)
+        if (!raw) continue
+        if (!fallbackTrace) fallbackTrace = raw
+        if (hasValidBrowserSession(raw) || hasConfiguredCookieNameMatch(site.cookie, raw)) {
+          return raw
+        }
+      }
+    }
+  } catch {
+    /* 适配字典不可用时保持原有解析结果 */
+  }
+  return fallbackTrace
 }
 
 /** 将浏览器 Cookie/UA 同步（更新）到服务器 */
-export async function syncSiteToServer(site: Site): Promise<SiteApiOutcome> {
-  const browserUA = globalThis.navigator?.userAgent ?? ''
-  const isApi = !!(site.apikey || site.token)
-  let cookie = site.browserCookies?.trim()
-  if (!cookie) {
-    cookie = await collectSiteCookies(site)
-  }
-  const nextCookie = cookie || site.cookie || ''
-  const nextUa = browserUA || site.ua
+export async function syncSiteToServer(
+  site: Site,
+  options: { customAliases?: SiteDomainAlias[] } = {},
+): Promise<SiteApiOutcome> {
+  const browserUA = normalizeUA(globalThis.navigator?.userAgent)
+  const isApi = isApiSite(site)
+  const nextUA = browserUA || normalizeUA(site.ua)
 
-  // API 站点没有浏览器 Cookie，只回写 UA，仍走整对象更新。
-  if (!isApi && site.id) {
-    const result = await setSiteCookie(site, nextCookie, nextUa)
-    // 老版本 MoviePilot 没有 Cookie 专用接口时回退到整对象更新。
-    if (result.ok || (result.status !== 404 && result.status !== 405)) return result
-    return updateSite({ ...site, cookie: nextCookie, ua: nextUa })
+  let resolvedCookie = (site.browserCookies ?? '').trim()
+  if (resolvedCookie) {
+    resolvedCookie = serializeCookieMap(normalizeCookies(resolvedCookie))
+  } else if (!isApi) {
+    resolvedCookie = await resolveEffectiveSiteBrowserCookie(site, options.customAliases)
+  }
+
+  // 校验解析出的浏览器 Cookie 是否构成有效会话，防止用纯统计噪声冲掉服务器原有登录 Cookie
+  const hasEffectiveCookie =
+    !!resolvedCookie &&
+    (hasValidBrowserSession(resolvedCookie) ||
+      hasConfiguredCookieNameMatch(site.cookie, resolvedCookie))
+
+  const nextCookie = isApi
+    ? site.cookie
+    : hasEffectiveCookie
+      ? resolvedCookie
+      : site.cookie
+
+  // MoviePilot V3 提供专用 `/api/v1/site/cookie/{id}/set` 接口：仅更新 Cookie 与 UA，不改写其他站点字段
+  if (!isApi && site.id && site.id > 0 && nextCookie) {
+    try {
+      const directRes = await api.post(`/api/v1/site/cookie/${site.id}/set`, {
+        cookie: nextCookie,
+        ua: nextUA,
+      })
+      if (directRes.ok) {
+        return siteMutationOutcome(directRes)
+      }
+      if (directRes.status !== 0 && directRes.status !== 404 && directRes.status !== 405) {
+        return siteMutationOutcome(directRes)
+      }
+    } catch {
+      /* 运行环境不支持直设接口时回退全量站点更新接口 */
+    }
   }
 
   const updateData: Site = isApi
-    ? { ...site, ua: browserUA || site.ua }
-    : { ...site, cookie: nextCookie, ua: nextUa }
+    ? { ...site, ua: nextUA }
+    : { ...site, cookie: nextCookie, ua: nextUA }
   return updateSite(updateData)
 }
 
@@ -715,6 +824,11 @@ export async function testConnection(site: Site): Promise<boolean> {
     `/api/v1/site/test/${site.id}`,
   )
   return res.ok && (res.data?.success ?? false)
+}
+
+/** 列表/提示里展示站点名，缺名称时退回域名或编号 */
+export function siteLabel(s: Pick<Site, 'name' | 'domain' | 'id'>): string {
+  return s.name || s.domain || String(s.id ?? '')
 }
 
 // 禁用状态持久化
@@ -751,11 +865,11 @@ export async function saveUpdateDisableState(site: Site, value: boolean): Promis
   })
 }
 
-/** 一次读取公共存储并批量补齐站点本地开关，避免逐站点重复读取。 */
+/** 批量读取禁用/不自动更新标记，供列表与同步共用同一份口径 */
 export async function withSiteDisableStates(sites: Site[]): Promise<Site[]> {
-  const settings = (await getPublicStore()).sites || {}
-  const disabledIds = new Set(settings.disabledIds || [])
-  const updateDisabledIds = new Set(settings.autoUpdateDisabledIds || [])
+  const store = await getPublicStore()
+  const disabledIds = new Set(store.sites?.disabledIds || [])
+  const updateDisabledIds = new Set(store.sites?.autoUpdateDisabledIds || [])
   return sites.map((site) => {
     const id = siteStateId(site)
     return {

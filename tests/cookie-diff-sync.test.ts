@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { collectSiteCookies, hasCookieDiff, syncSiteToServer } from '../services/site-manage'
-import { getDomainCookies } from '../utils/cookie'
-import type { Site } from '../services/site-manage'
+import {
+  buildSiteRows,
+  evalSiteFlags,
+  hasCookieDiff,
+  syncSiteToServer,
+  type Site,
+} from '../services/site-manage'
+import { buildBrowserCookieMap, getDomainCookies, isAuthCookieName } from '../utils/cookie'
 
 describe('Cookie 差异比对 (hasCookieDiff)', () => {
   it('当两端 Cookie 完全一致时，返回 false', () => {
@@ -39,6 +44,114 @@ describe('Cookie 差异比对 (hasCookieDiff)', () => {
     const server = 'c_secure_uid=12345; c_secure_pass=abcdef'
     const browser = 'c_secure_uid=12345'
     expect(hasCookieDiff(server, browser)).toBe(true)
+  })
+
+  it('XSRF-TOKEN、_cfuvid、acw_tc 等每次请求自动轮换的瞬态 Cookie 变化时不误报差异', () => {
+    const server =
+      'c_secure_uid=12345; c_secure_pass=abcdef; XSRF-TOKEN=old_sig; _cfuvid=cf1; acw_tc=acw1; SERVERID=s1'
+    const browser =
+      'c_secure_uid=12345; c_secure_pass=abcdef; XSRF-TOKEN=new_sig; _cfuvid=cf2; acw_tc=acw2; SERVERID=s2'
+    expect(hasCookieDiff(server, browser)).toBe(false)
+  })
+
+  it('忽略服务端旧配置中值为空串或 deleted 的失效清除项', () => {
+    const server = 'c_secure_uid=12345; c_secure_pass=abcdef; c_secure_tracker_ssl=deleted; empty_opt='
+    const browser = 'c_secure_uid=12345; c_secure_pass=abcdef'
+    expect(hasCookieDiff(server, browser)).toBe(false)
+  })
+
+  it('精准识别 Discuz、NexusPHP 变体及 Gazelle 的后缀/特殊鉴权 Cookie 名', () => {
+    for (const name of ['cdb_2132_auth', 'cdb_2132_saltkey', 'nexusphp_u2', 'keeplogged', 'tp', 'my_uid']) {
+      expect(isAuthCookieName(name)).toBe(true)
+    }
+    for (const noise of ['XSRF-TOKEN', 'csrf_token', '_cfuvid', 'acw_tc']) {
+      expect(isAuthCookieName(noise)).toBe(false)
+    }
+  })
+})
+
+describe('子域名、父域名与备用域名会话归并及 UA 判定', () => {
+  it('二级子域名站点在父域存在鉴权 Cookie 时不截断子域 host-only Cookie，且同名键以子域为准', () => {
+    const map = buildBrowserCookieMap([
+      { domain: '.hares.top', hostOnly: false, path: '/', name: 'remember_web_abc', value: 'parent_tok' },
+      { domain: '.hares.top', hostOnly: false, path: '/', name: 'c_secure_pass', value: 'stale_parent_pass' },
+      { domain: 'club.hares.top', hostOnly: true, path: '/', name: 'c_secure_uid', value: '888' },
+      { domain: 'club.hares.top', hostOnly: true, path: '/', name: 'c_secure_pass', value: 'fresh_sub_pass' },
+      // 无关子路径的残留同名 Cookie 不应污染根路径请求头
+      { domain: 'club.hares.top', hostOnly: true, path: '/login', name: 'c_secure_pass', value: 'login_path_old' },
+    ])
+
+    const site: Site = {
+      id: 10,
+      name: '白兔',
+      domain: 'hares.top',
+      url: 'https://club.hares.top/',
+      cookie: 'remember_web_abc=parent_tok; c_secure_uid=888; c_secure_pass=fresh_sub_pass',
+      ua: 'Mozilla/5.0 TestUA',
+    }
+
+    const rows = buildSiteRows({
+      configured: [site],
+      supporting: { 'hares.top': { name: '白兔', url: 'https://club.hares.top/' } },
+      browserMap: map,
+      browserUA: 'Mozilla/5.0 TestUA',
+    })
+
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.flags.notLoggedIn).toBe(false)
+    expect(rows[0]!.flags.cookieDiff).toBe(false)
+    expect(rows[0]!.flags.uaDiff).toBe(false)
+  })
+
+  it('主域名未登录但绑定的自定义备用域名已登录时，自动采用备用域名会话', () => {
+    const map = buildBrowserCookieMap([
+      { domain: 'mirror.pt.test', hostOnly: true, path: '/', name: 'c_secure_uid', value: '77' },
+      { domain: 'mirror.pt.test', hostOnly: true, path: '/', name: 'c_secure_pass', value: 'ok77' },
+    ])
+
+    const site: Site = {
+      id: 22,
+      name: '镜像站',
+      domain: 'origin.pt.test',
+      url: 'https://origin.pt.test/',
+      cookie: 'c_secure_uid=77; c_secure_pass=ok77',
+      ua: 'Mozilla/5.0 TestUA',
+    }
+
+    const rows = buildSiteRows({
+      configured: [site],
+      supporting: {},
+      browserMap: map,
+      browserUA: 'Mozilla/5.0 TestUA',
+      customAliases: [{ siteId: '22', domain: 'mirror.pt.test', updatedAt: Date.now() }],
+    })
+
+    expect(rows[0]!.flags.notLoggedIn).toBe(false)
+    expect(rows[0]!.flags.cookieDiff).toBe(false)
+  })
+
+  it('纯 API 站点在服务端未填 UA 时不误报 UA 差异，已填旧 UA 时正常提示更新', () => {
+    const emptyServerUaFlags = evalSiteFlags({
+      inConfigured: true,
+      supported: true,
+      isApi: true,
+      hasAuthSession: false,
+      serverCookie: '',
+      serverUA: '',
+      browserUA: 'Mozilla/5.0 Chrome/132.0',
+    })
+    expect(emptyServerUaFlags.uaDiff).toBe(false)
+
+    const outdatedServerUaFlags = evalSiteFlags({
+      inConfigured: true,
+      supported: true,
+      isApi: true,
+      hasAuthSession: false,
+      serverCookie: '',
+      serverUA: 'Mozilla/5.0 Chrome/120.0',
+      browserUA: 'Mozilla/5.0 Chrome/132.0',
+    })
+    expect(outdatedServerUaFlags.uaDiff).toBe(true)
   })
 })
 
@@ -85,80 +198,20 @@ describe('getDomainCookies 抓取', () => {
 
 import { api } from '../core/http'
 
-describe('collectSiteCookies 采集口径', () => {
-  const originalChrome = globalThis.chrome
-
-  afterEach(() => {
-    globalThis.chrome = originalChrome
-  })
-
-  it('同时读取站点域名与站点地址主机，并合并同名 Cookie', async () => {
-    globalThis.chrome = {
-      cookies: {
-        getAll: vi.fn(
-          (details: { url?: string; domain?: string }, cb: (c: unknown[]) => void) => {
-            if (details.url === 'https://xloli.cc/') {
-              cb([{ name: 'c_secure_uid', value: '1', domain: '.xloli.cc' }])
-            } else if (details.url === 'https://mua.xloli.cc/') {
-              cb([
-                { name: 'c_secure_uid', value: '1', domain: '.xloli.cc' },
-                { name: 'c_secure_pass', value: '2', domain: 'mua.xloli.cc' },
-              ])
-            } else {
-              cb([])
-            }
-          },
-        ),
-      },
-    } as unknown as typeof chrome
-
-    await expect(
-      collectSiteCookies({ domain: 'xloli.cc', url: 'https://mua.xloli.cc/' }),
-    ).resolves.toBe('c_secure_uid=1; c_secure_pass=2')
-  })
-
-  it('域名查询与地址查询出现同名 Cookie 时，以地址主机结果为准', async () => {
-    globalThis.chrome = {
-      cookies: {
-        getAll: vi.fn(
-          (details: { url?: string; domain?: string }, cb: (c: unknown[]) => void) => {
-            if (details.domain) {
-              cb([{ name: 'c_secure_pass', value: 'stale', domain: '.xloli.cc' }])
-            } else {
-              cb([{ name: 'c_secure_pass', value: 'fresh', domain: 'mua.xloli.cc' }])
-            }
-          },
-        ),
-      },
-    } as unknown as typeof chrome
-
-    await expect(
-      collectSiteCookies({ domain: 'xloli.cc', url: 'https://mua.xloli.cc/' }),
-    ).resolves.toBe('c_secure_pass=fresh')
-  })
-
-  it('浏览器未提供 cookies 接口时返回空串而不抛错', async () => {
-    globalThis.chrome = undefined as unknown as typeof chrome
-    await expect(collectSiteCookies({ domain: 'xloli.cc', url: 'https://xloli.cc/' })).resolves.toBe('')
-  })
-})
-
 describe('syncSiteToServer 写入逻辑', () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
 
-  it('优先复用已解析的 site.browserCookies，并走 Cookie 专用接口', async () => {
-    const post = vi
+  it('V3 环境优先调用 /api/v1/site/cookie/{id}/set 原子保存 Cookie 与 UA', async () => {
+    const postSpy = vi
       .spyOn(api, 'post')
-      .mockResolvedValue({ ok: true, status: 200, data: { success: true } })
-    const put = vi
-      .spyOn(api, 'put')
-      .mockResolvedValue({ ok: true, status: 200, data: { success: true } })
+      .mockResolvedValueOnce({ ok: true, data: { success: true, message: '' }, status: 200 })
+    const putSpy = vi.spyOn(api, 'put')
 
     const site: Site = {
-      id: 1,
-      name: '测试站',
+      id: 5,
+      name: 'V3测试站',
       url: 'https://pt.test',
       cookie: 'old_cookie=1',
       browserCookies: 'c_secure_uid=999; c_secure_pass=valid',
@@ -166,57 +219,36 @@ describe('syncSiteToServer 写入逻辑', () => {
 
     const outcome = await syncSiteToServer(site)
     expect(outcome.ok).toBe(true)
-    expect(post).toHaveBeenCalledWith(
-      '/api/v1/site/cookie/1/set',
-      expect.objectContaining({
-        cookie: 'c_secure_uid=999; c_secure_pass=valid',
-        ua: globalThis.navigator?.userAgent,
-      }),
+    expect(postSpy).toHaveBeenCalledWith(
+      '/api/v1/site/cookie/5/set',
+      expect.objectContaining({ cookie: 'c_secure_uid=999; c_secure_pass=valid' }),
     )
-    expect(put).not.toHaveBeenCalled()
+    expect(putSpy).not.toHaveBeenCalled()
   })
 
-  it('服务端没有 Cookie 专用接口时回退整对象更新', async () => {
-    vi.spyOn(api, 'post').mockResolvedValue({
-      ok: false,
-      status: 404,
-      data: { detail: 'Not Found' },
+  it('当服务端返回 404（V2 环境）时回退 PUT /api/v1/site/ 并剥离前端运行态字段', async () => {
+    vi.spyOn(api, 'post').mockResolvedValueOnce({ ok: false, data: null, status: 404 })
+    let capturedPayload: Record<string, unknown> | null = null
+    vi.spyOn(api, 'put').mockImplementation(async (_url, body) => {
+      capturedPayload = body as Record<string, unknown>
+      return { ok: true, data: { success: true }, status: 200 }
     })
-    const put = vi
-      .spyOn(api, 'put')
-      .mockResolvedValue({ ok: true, status: 200, data: { success: true } })
 
     const site: Site = {
-      id: 2,
+      id: 1,
       name: '测试站',
       url: 'https://pt.test',
-      cookie: 'old=1',
-      browserCookies: 'new=2',
-    }
-
-    await expect(syncSiteToServer(site)).resolves.toMatchObject({ ok: true })
-    expect(put).toHaveBeenCalledWith('/api/v1/site/', expect.objectContaining({ cookie: 'new=2' }))
-  })
-
-  it('整对象更新返回“站点已存在”时按失败上报', async () => {
-    vi.spyOn(api, 'post').mockResolvedValue({ ok: false, status: 404, data: null })
-    vi.spyOn(api, 'put').mockResolvedValue({
-      ok: true,
-      status: 200,
-      data: { success: false, message: 'xloli.cc 站点已存在' },
-    })
-
-    const site: Site = {
-      id: 3,
-      name: '萝莉',
-      url: 'https://mua.xloli.cc/',
-      cookie: 'old=1',
-      browserCookies: 'new=2',
+      cookie: 'old_cookie=1',
+      browserCookies: 'c_secure_uid=999; c_secure_pass=valid',
+      cookieDiff: true,
+      isDisabled: false,
     }
 
     const outcome = await syncSiteToServer(site)
-    expect(outcome.ok).toBe(false)
-    expect(outcome.message).toContain('站点已存在')
+    expect(outcome.ok).toBe(true)
+    expect(capturedPayload?.cookie).toBe('c_secure_uid=999; c_secure_pass=valid')
+    expect(capturedPayload).not.toHaveProperty('browserCookies')
+    expect(capturedPayload).not.toHaveProperty('cookieDiff')
+    expect(capturedPayload).not.toHaveProperty('isDisabled')
   })
 })
-

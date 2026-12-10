@@ -57,7 +57,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount, markRaw, type Component } from 'vue'
+import {
+  ref,
+  computed,
+  watch,
+  nextTick,
+  onMounted,
+  onBeforeUnmount,
+  markRaw,
+  defineAsyncComponent,
+  type Component,
+} from 'vue'
 import {
   mdiWeb,
   mdiChartLine,
@@ -75,17 +85,26 @@ import TopBar from './TopBar.vue'
 import LoginView from '../views/LoginView.vue'
 import PinUnlockView from '../views/PinUnlockView.vue'
 import SiteManageView from '../views/SiteManageView.vue'
-import SiteDataView from '../views/SiteDataView.vue'
-import DownloadsView from '../views/DownloadsView.vue'
-import TotpView from '../views/TotpView.vue'
-import CredentialsView from '../views/CredentialsView.vue'
-import PluginsView from '../views/PluginsView.vue'
-import AgentAssistantView from '../views/AgentAssistantView.vue'
-import UserView from '../views/UserView.vue'
-import SettingsView from '../views/SettingsView.vue'
-import AboutView from '../views/AboutView.vue'
+
+// 非默认首屏视图采用扩展内异步分包加载，大幅削减 Popup 冷启动解析体积
+const SiteDataView = defineAsyncComponent(() => import('../views/SiteDataView.vue'))
+const DownloadsView = defineAsyncComponent(() => import('../views/DownloadsView.vue'))
+const TotpView = defineAsyncComponent(() => import('../views/TotpView.vue'))
+const CredentialsView = defineAsyncComponent(() => import('../views/CredentialsView.vue'))
+const PluginsView = defineAsyncComponent(() => import('../views/PluginsView.vue'))
+const AgentAssistantView = defineAsyncComponent(() => import('../views/AgentAssistantView.vue'))
+const UserView = defineAsyncComponent(() => import('../views/UserView.vue'))
+const SettingsView = defineAsyncComponent(() => import('../views/SettingsView.vue'))
+const AboutView = defineAsyncComponent(() => import('../views/AboutView.vue'))
 import { appState } from '../core/state'
-import { initTheme, initBackground, bgState, isBgActive } from '../core/theme'
+import {
+  initTheme,
+  initBackground,
+  reloadBackgroundState,
+  maybeFetchDailyWallpaper,
+  bgState,
+  isBgActive,
+} from '../core/theme'
 import { getToken, refreshTokenSilently } from '../services/auth'
 import { hasPin, tryRestoreSessionUnlock } from '../services/credential'
 import { loadUser } from '../services/user'
@@ -137,6 +156,7 @@ const iconColor = computed(() => currentNav.value?.color ?? '#34495e')
 let pageKeepEnabled = false
 let restoringInitialView = true
 let stopPageKeepWatch: (() => void) | null = null
+let stopBgWatch: (() => void) | null = null
 
 function isValidView(value: unknown): value is string {
   return typeof value === 'string' && value in COMPONENTS
@@ -208,6 +228,7 @@ async function refreshLogin(): Promise<void> {
       appState.loggedIn = true
       appState.unlocked = true
       await loadUser()
+      void maybeFetchDailyWallpaper(false)
       return
     }
 
@@ -215,7 +236,10 @@ async function refreshLogin(): Promise<void> {
     const restored = await tryRestoreSessionUnlock()
     appState.loggedIn = true
     appState.unlocked = restored
-    if (restored) await loadUser()
+    if (restored) {
+      await loadUser()
+      void maybeFetchDailyWallpaper(false)
+    }
   } finally {
     authReady.value = true
   }
@@ -227,6 +251,7 @@ function onLoggedIn(): void {
   pinSet.value = false
   authReady.value = true
   void loadUser()
+  void maybeFetchDailyWallpaper(false)
 }
 function onNeedPin(): void {
   // 登录成功且已设 PIN：先尝试 session 恢复，成功则不展示 PIN 页
@@ -236,12 +261,16 @@ function onNeedPin(): void {
     appState.loggedIn = true
     appState.unlocked = restored
     authReady.value = true
-    if (restored) await loadUser()
+    if (restored) {
+      await loadUser()
+      void maybeFetchDailyWallpaper(false)
+    }
   })()
 }
 async function onUnlocked(): Promise<void> {
   appState.unlocked = true
   await loadUser()
+  void maybeFetchDailyWallpaper(false)
   await consumePendingRoute()
 }
 
@@ -283,6 +312,9 @@ onMounted(async () => {
       }
     },
   )
+  stopBgWatch = watchStorage(STORAGE_KEYS.LAST_DAILY_WALLPAPER_DATE, () => {
+    void reloadBackgroundState()
+  })
   await refreshLogin()
   if (appState.loggedIn && appState.unlocked) {
     const pickerView = await storageGet<string>(STORAGE_KEYS.FILE_PICKER_VIEW)
@@ -301,6 +333,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   stopPageKeepWatch?.()
   stopPageKeepWatch = null
+  stopBgWatch?.()
+  stopBgWatch = null
 })
 </script>
 

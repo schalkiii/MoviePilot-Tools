@@ -34,12 +34,19 @@ vi.mock('../services/credential-site', () => ({
 }))
 
 vi.mock('../services/site-domain-alias', () => {
-  const normalize = (value: string) =>
-    value
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, '')
-      .split('/')[0]
+  const normalize = (value: string) => {
+    const input = value.trim()
+    try {
+      const withProto = /^https?:\/\//i.test(input) ? input : `https://${input}`
+      return new URL(withProto).hostname.toLowerCase().replace(/^www\./, '')
+    } catch {
+      return input
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .split('/')[0]
+        .replace(/:\d+$/, '')
+    }
+  }
   return {
     buildDomainAliasIndex: vi.fn(() => ({ aliasesBySiteId: new Map(), siteIdsByDomain: new Map() })),
     domainsMatch: vi.fn((left: string, right: string) => {

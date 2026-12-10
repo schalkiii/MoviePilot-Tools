@@ -58,8 +58,8 @@
         >
           <svg viewBox="0 0 24 24" class="sm-btn-icon"><path :d="mdiOpenInNew" /></svg>打开
         </el-button>
-        <el-button size="small" class="sm-tool-btn" title="刷新站点数据" :disabled="loading || refreshing" @click="refresh">
-          <svg viewBox="0 0 24 24" class="sm-btn-icon" :class="{ 'sm-spin': loading || refreshing }"><path :d="mdiRefresh" /></svg>刷新
+        <el-button size="small" class="sm-tool-btn" title="刷新站点数据" :disabled="loading" @click="refresh">
+          <svg viewBox="0 0 24 24" class="sm-btn-icon" :class="{ 'sm-spin': loading }"><path :d="mdiRefresh" /></svg>刷新
         </el-button>
         <el-button
           size="small"
@@ -84,7 +84,6 @@
       </div>
     </div>
 
-    <div class="sm-scroll">
     <el-skeleton v-if="loading" :rows="6" animated />
     <el-result v-else-if="error" icon="error" title="加载失败" :sub-title="error">
       <template #extra>
@@ -95,7 +94,7 @@
 
     <div v-else class="sm-list">
       <div
-        v-for="site in filteredSites"
+        v-for="site in visibleSites"
         :key="siteRowKey(site)"
         class="sm-card"
         :class="{
@@ -122,19 +121,16 @@
             <div class="sm-name" :title="site.name || site.domain">
               {{ site.name || site.domain }}
             </div>
-            <a
+            <div
               class="sm-domain"
-              :href="siteLink(site)"
-              target="_blank"
-              rel="noopener noreferrer"
               :title="site.url || site.domain"
-              @click="openSiteDomain($event, siteLink(site))"
+              @click="openLink(site.url || (site.domain ? `https://${site.domain}` : ''))"
             >
               <svg viewBox="0 0 24 24" width="9" height="9" class="sm-domain-icon">
                 <path :d="mdiOpenInNew" />
               </svg>
               {{ site.domain || hostnameOf(site.url || '') }}
-            </a>
+            </div>
           </div>
           <div v-if="cardTags(site).length" class="sm-card-head-tags">
             <span
@@ -264,7 +260,11 @@
           </div>
         </div>
       </div>
-    </div>
+      <div
+        v-if="visibleSites.length < filteredSites.length"
+        ref="siteListSentinelRef"
+        class="sm-load-sentinel"
+      />
     </div>
 
     <!-- 添加/编辑站点：仅覆盖主内容区，保留侧栏与顶栏 -->
@@ -587,7 +587,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import {
   mdiPlus,
   mdiMagnify,
@@ -613,7 +613,6 @@ import {
 } from '@mdi/js'
 import {
   fetchSites,
-  loadStoredSites,
   updateSite,
   createSite,
   deleteSite,
@@ -622,21 +621,20 @@ import {
   syncSiteToServer,
   clearSiteBrowserCookie,
   testConnection,
+  loadDisableState,
   saveDisableState,
+  loadUpdateDisableState,
   saveUpdateDisableState,
-  withSiteDisableStates,
   buildSiteRows,
   applySiteFilters,
   migrateSiteFilters,
   DEFAULT_SITE_FILTERS,
   isApiSite,
-  siteLabel,
   type SiteFilterKey,
   type SupportingDict,
 } from '../services/site-manage'
-import { loadCachedSupportingSites } from '../services/site-supporting'
 import { fetchClients } from '../services/download'
-import type { DownloadClient, Site, SiteRow, SiteStatus } from '../core/types'
+import type { DownloadClient, Site, SiteDomainAlias, SiteRow, SiteStatus } from '../core/types'
 import { STORAGE_KEYS, storageGet, storageSet } from '../core/storage'
 import { hostnameOf } from '../utils/url'
 import { stablePaletteValue } from '../utils/format'
@@ -654,10 +652,7 @@ const sites = ref<Site[]>([])
 const siteRows = ref<SiteRow[]>([])
 const siteIconMap = ref<Record<string, string>>({})
 const loading = ref(true)
-const refreshing = ref(false)
 const error = ref('')
-let hasLoadedSnapshot = false
-let loadGeneration = 0
 const dialogVisible = ref(false)
 const saving = ref(false)
 const fetchingCookie = ref(false)
@@ -673,6 +668,7 @@ const aliasSwitching = ref('')
 const configuredCache = ref<Site[]>([])
 const supportingDetails = ref<SupportingDict>({})
 const browserSessionMap = ref<BrowserSessionMap>(new Map())
+const customAliasesCache = ref<SiteDomainAlias[]>([])
 
 const filters = reactive<Record<SiteFilterKey, boolean>>({ ...DEFAULT_SITE_FILTERS })
 const siteSearch = ref('')
@@ -744,89 +740,66 @@ function rebuildRows(): void {
     browserMap: browserSessionMap.value,
     browserUA: typeof navigator !== 'undefined' ? navigator.userAgent : '',
     expandNotOwned: !!filters.notOwned,
+    customAliases: customAliasesCache.value,
   })
   sites.value = siteRows.value.map((r) => r.site!).filter(Boolean)
 }
 
-async function readBrowserCookies(): Promise<chrome.cookies.Cookie[]> {
-  return new Promise((resolve) => {
-    try {
-      chrome.cookies.getAll({}, (cookies) => resolve(cookies ?? []))
-    } catch {
-      resolve([])
-    }
-  })
-}
-
-async function applySnapshot(
-  serverSites: Site[],
-  supporting: SupportingDict,
-  allCookies: chrome.cookies.Cookie[],
-): Promise<void> {
-  supportingDetails.value = supporting
-  browserSessionMap.value = buildBrowserCookieMap(allCookies)
-  configuredCache.value = await withSiteDisableStates(serverSites)
-  rebuildRows()
-  hasLoadedSnapshot = true
-  loading.value = false
-}
-
-async function resolveIcons(generation: number): Promise<void> {
-  const iconInputs = sites.value.map((s) => {
-    const domain = (s.domain || hostnameOf(s.url || '')).toLowerCase()
-    return { domain, id: s.id, icon: s.icon, name: s.name, url: s.url }
-  })
-  const icons = await resolveSiteIconsBatch(iconInputs, {
-    deferNetworkDiscover: true,
-    onUpdate: (map) => {
-      if (generation === loadGeneration) siteIconMap.value = map
-    },
-  })
-  if (generation === loadGeneration) siteIconMap.value = icons
-}
-
 async function load(): Promise<void> {
-  const generation = ++loadGeneration
+  loading.value = true
   error.value = ''
-  refreshing.value = true
-
-  // 本地快照先渲染对比状态，MP 网络结果到达后再替换，避免每次打开 popup 都等待远端。
   try {
-    const [cachedSites, cachedSupporting, cachedCookies] = await Promise.all([
-      loadStoredSites(),
-      loadCachedSupportingSites(),
-      readBrowserCookies(),
-    ])
-    if (!hasLoadedSnapshot && (cachedSites.length || cachedSupporting)) {
-      await applySnapshot(cachedSites, cachedSupporting || {}, cachedCookies)
-    }
-  } catch {
-    /* 快照失败时继续请求网络数据。 */
-  }
-
-  try {
-    const [serverSites, supporting, allCookies] = await Promise.all([
+    const [serverSites, supporting, allCookies, customAliases] = await Promise.all([
       fetchSites(),
-      fetchSupporting(true),
-      readBrowserCookies(),
+      fetchSupporting(),
+      new Promise<chrome.cookies.Cookie[]>((resolve) => {
+        try {
+          chrome.cookies.getAll({}, (c) => resolve(c ?? []))
+        } catch {
+          resolve([])
+        }
+      }),
+      loadCustomDomainAliases(),
     ])
-    if (generation !== loadGeneration) return
-    await applySnapshot(serverSites, supporting, allCookies)
-    void resolveIcons(generation)
+    supportingDetails.value = supporting
+    browserSessionMap.value = buildBrowserCookieMap(allCookies)
+    customAliasesCache.value = customAliases
+
+    const configured = await Promise.all(
+      serverSites.map(async (s): Promise<Site> => {
+        const [isDisabled, isUpdateDisabled] = await Promise.all([
+          loadDisableState(s),
+          loadUpdateDisableState(s),
+        ])
+        return { ...s, isDisabled, isUpdateDisabled }
+      }),
+    )
+    configuredCache.value = configured
+    rebuildRows()
+
+    const iconInputs = sites.value.map((s) => {
+      const domain = (s.domain || hostnameOf(s.url || '')).toLowerCase()
+      return { domain, id: s.id, icon: s.icon, name: s.name, url: s.url }
+    })
+    loading.value = false
+    void resolveSiteIconsBatch(iconInputs, {
+      deferNetworkDiscover: true,
+      onUpdate: (map) => {
+        siteIconMap.value = map
+      },
+    }).then((map) => {
+      siteIconMap.value = map
+    })
   } catch (e) {
-    if (!hasLoadedSnapshot) error.value = String(e)
-    else if (generation === loadGeneration) void resolveIcons(generation)
+    error.value = String(e)
   } finally {
-    if (generation === loadGeneration) {
-      loading.value = false
-      refreshing.value = false
-    }
+    loading.value = false
   }
 }
 
 async function refresh(): Promise<void> {
   await load()
-  if (!error.value) ElMessage.success('已刷新')
+  ElMessage.success('已刷新')
 }
 
 // 辅助
@@ -877,17 +850,21 @@ function showOverwrite(s: Site): boolean {
   )
 }
 function showUpdate(s: Site): boolean {
+  const st = statusOf(s)
   return !!(
     s.id &&
     (s.cookieDiff || s.uaDiff) &&
     !s.isDisabled &&
     !s.isUpdateDisabled &&
     !isApiSite(s) &&
-    statusOf(s).browser
+    !st.notLoggedIn
   )
 }
 function showUpdateUA(s: Site): boolean {
-  return !!(isApiSite(s) && s.id && s.uaDiff && !s.isDisabled)
+  return !!(isApiSite(s) && s.id && s.uaDiff && !s.isDisabled && !s.isUpdateDisabled)
+}
+function isSitePendingUpdate(s: Site): boolean {
+  return showUpdate(s) || showUpdateUA(s)
 }
 function showLogin(s: Site): boolean {
   return !!(s.id && statusOf(s).notLoggedIn && !s.isDisabled)
@@ -936,26 +913,13 @@ function avatarBg(s: Site): string {
 function onIconError(e: Event): void {
   ;(e.target as HTMLImageElement).style.display = 'none'
 }
-function siteLink(site: Site): string {
-  return site.url || (site.domain ? `https://${site.domain}` : '')
-}
-
 function openLink(url?: string): void {
   if (!url) return
   try {
-    void chrome.tabs
-      .create({ url })
-      .catch(() => window.open(url, '_blank'))
+    chrome.tabs.create({ url })
   } catch {
     window.open(url, '_blank')
   }
-}
-
-function openSiteDomain(event: MouseEvent, url?: string): void {
-  // 鼠标中键保留原生 <a> 行为，由浏览器直接在新标签页打开。
-  if (!url || event.button === 1) return
-  event.preventDefault()
-  openLink(url)
 }
 
 // 计算属性
@@ -972,32 +936,54 @@ const filteredSites = computed<Site[]>(() => {
       .some((value) => value.toLowerCase().includes(keyword)),
   )
 })
+const SITE_RENDER_BATCH = 36
+const visibleSiteCount = ref(SITE_RENDER_BATCH)
+const siteListSentinelRef = ref<HTMLElement | null>(null)
+const visibleSites = computed<Site[]>(() =>
+  filteredSites.value.slice(0, visibleSiteCount.value),
+)
+let sentinelObserver: IntersectionObserver | null = null
+
+watch([() => filteredSites.value.length, siteSearch], () => {
+  visibleSiteCount.value = SITE_RENDER_BATCH
+})
+
+watch(
+  siteListSentinelRef,
+  (sentinel) => {
+    sentinelObserver?.disconnect()
+    sentinelObserver = null
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return
+    sentinelObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          if (visibleSiteCount.value < filteredSites.value.length) {
+            visibleSiteCount.value += SITE_RENDER_BATCH
+          }
+        }
+      },
+      { rootMargin: '360px 0px' },
+    )
+    sentinelObserver.observe(sentinel)
+  },
+  { flush: 'post' },
+)
+
+onBeforeUnmount(() => {
+  sentinelObserver?.disconnect()
+  sentinelObserver = null
+})
+
 const configuredCount = computed(() => configuredCache.value.length)
 const supportingCount = computed(() => Object.keys(supportingDetails.value).length)
 const pendingCount = computed(
-  () =>
-    filteredSites.value.filter(
-      (s) =>
-        !!(s.cookieDiff || s.uaDiff) &&
-        !!s.id &&
-        !s.isDisabled &&
-        !s.isUpdateDisabled,
-    ).length,
+  () => filteredSites.value.filter(isSitePendingUpdate).length,
 )
 const canOverwrite = computed(() =>
-  filteredSites.value.some((s) => {
-    const st = statusOf(s)
-    return !!s.id && !!s.cookie && !isApiSite(s) && !s.isDisabled && (s.cookieDiff || st.notLoggedIn)
-  }),
+  filteredSites.value.some((s) => showOverwrite(s)),
 )
 const canUpdate = computed(() =>
-  filteredSites.value.some(
-    (s) =>
-      !!s.id &&
-      !!(s.cookieDiff || s.uaDiff) &&
-      !s.isDisabled &&
-      !s.isUpdateDisabled,
-  ),
+  filteredSites.value.some(isSitePendingUpdate),
 )
 
 // 筛选持久化
@@ -1037,10 +1023,7 @@ async function openAll(): Promise<void> {
 }
 
 async function overwriteAll(): Promise<void> {
-  const list = filteredSites.value.filter((s) => {
-    const st = statusOf(s)
-    return !!s.cookie && !isApiSite(s) && !s.isDisabled && (s.cookieDiff || st.notLoggedIn)
-  })
+  const list = filteredSites.value.filter((s) => showOverwrite(s))
   if (!list.length) return
   try {
     await confirmAction(`确定将 ${list.length} 个站点的服务器 Cookie 覆盖到浏览器吗？`, {
@@ -1057,9 +1040,9 @@ async function overwriteAll(): Promise<void> {
     try {
       const res = await overwriteSiteCookie(s)
       if (res.ok) ok++
-      else fails.push(`${siteLabel(s)}: ${res.failed.join(', ') || '未知'}`)
+      else fails.push(`${s.name || s.domain || s.id}: ${res.failed.join(', ') || '未知'}`)
     } catch {
-      fails.push(siteLabel(s))
+      fails.push(`${s.name || s.domain || s.id || ''}`)
     }
   }
   await refresh()
@@ -1071,9 +1054,7 @@ async function overwriteAll(): Promise<void> {
 }
 
 async function updateAll(): Promise<void> {
-  const list = filteredSites.value.filter(
-    (s) => (s.cookieDiff || s.uaDiff) && !s.isDisabled && !s.isUpdateDisabled,
-  )
+  const list = filteredSites.value.filter(isSitePendingUpdate)
   if (!list.length) return
   try {
     await confirmAction(`确定要更新 ${list.length} 个有差异的站点信息吗？`, {
@@ -1088,11 +1069,11 @@ async function updateAll(): Promise<void> {
   const fails: string[] = []
   for (const s of list) {
     try {
-      const result = await syncSiteToServer(s)
+      const result = await syncSiteToServer(s, { customAliases: customAliasesCache.value })
       if (result.ok) ok++
-      else fails.push(`${siteLabel(s)}: ${result.message || '更新失败'}`)
+      else fails.push(`${s.name || s.domain || s.id}: ${result.message || '更新失败'}`)
     } catch {
-      fails.push(`${siteLabel(s)}: 更新失败`)
+      fails.push(`${s.name || s.domain || s.id}: 更新失败`)
     }
   }
   await refresh()
@@ -1119,7 +1100,7 @@ async function doOverwrite(s: Site): Promise<void> {
 }
 async function doUpdate(s: Site): Promise<void> {
   try {
-    const result = await syncSiteToServer(s)
+    const result = await syncSiteToServer(s, { customAliases: customAliasesCache.value })
     if (result.ok) {
       await refresh()
       ElMessage.success('站点信息更新成功')
@@ -1131,12 +1112,12 @@ async function doUpdate(s: Site): Promise<void> {
   }
 }
 function doLogin(s: Site): void {
-  openLink(siteLink(s))
+  openLink(s.url || (s.domain ? `https://${s.domain}` : ''))
 }
 async function onMenu(command: string, s: Site): Promise<void> {
   switch (command) {
     case 'visit':
-      openLink(siteLink(s))
+      openLink(s.url || (s.domain ? `https://${s.domain}` : ''))
       break
     case 'test':
       await doTest(s)
@@ -1185,9 +1166,12 @@ async function addAliasToSite(): Promise<void> {
   aliasSaving.value = true
   try {
     await addCustomDomainAlias(site.id, value)
-    aliasDomains.value = (await loadCustomDomainAliases())
+    const allAliases = await loadCustomDomainAliases()
+    customAliasesCache.value = allAliases
+    aliasDomains.value = allAliases
       .filter((alias) => String(alias.siteId) === String(site.id))
       .map((alias) => alias.domain)
+    rebuildRows()
     aliasInput.value = ''
     ElMessage.success('备用域名已关联')
   } catch (error) {
@@ -1203,7 +1187,9 @@ async function removeAliasFromSite(domain: string): Promise<void> {
 
   try {
     await removeCustomDomainAlias(domain)
+    customAliasesCache.value = await loadCustomDomainAliases()
     aliasDomains.value = aliasDomains.value.filter((alias) => alias !== domain)
+    rebuildRows()
     ElMessage.success('备用域名已移除')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '移除备用域名失败')
@@ -1424,13 +1410,13 @@ async function onSave(): Promise<void> {
   if (siteType.value === 'cookie') {
     payload.cookie = form.cookie
     payload.ua = form.ua
-    payload.apikey = ''
-    payload.token = ''
+    payload.apikey = editing.value ? form.apikey : ''
+    payload.token = editing.value ? form.token : ''
   } else {
     payload.apikey = form.apikey
     payload.token = form.token
-    payload.cookie = ''
-    payload.ua = ''
+    payload.cookie = editing.value ? form.cookie : ''
+    payload.ua = editing.value ? form.ua : ''
   }
 
   if (isLimit.value) {

@@ -37,9 +37,11 @@
 
 1. `services/site-manage.ts` 拉服务器站点列表，与适配站点字典
    （`services/site-supporting.ts`）、浏览器会话合并成列表行。
-2. 列表判定和后台同步共用 `cookieHostsForSite()`：站点域名、站点地址主机、
-   适配域名、适配站点地址主机四个来源。
-3. 采集用 `collectCookiesForHosts()`，同名 Cookie 后读覆盖先读。
+2. 解析单个站点的有效会话用 `resolveEffectiveSiteBrowserCookie()`：依次尝试
+   站点地址主机、`www.` 对偶域、用户绑定的自定义备用域名、站点根域；
+   都拿不到登录态时，再按适配字典补登录入口域名。
+3. 列表页另用 `sessionForConfigured()` 做严格主从匹配，避免把兄弟子域的旧
+   Cookie 混进来。
 4. 比对 `hasCookieDiff` / `hasUADiff`；无差异、无登录态、禁用、不自动更新、
    API 站点都跳过，跳过原因计入 `skippedDetail`。
 5. 有差异调 `syncSiteToServer()`：优先 `POST /api/v1/site/cookie/{id}/set`，
