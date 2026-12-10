@@ -43,7 +43,12 @@ export async function loadCachedSupportingSites(): Promise<SupportingDict | null
  * 并发请求共享同一个 Promise。`force` 跳过成功缓存并强制刷新网络数据。
  */
 export async function fetchSupportingSites(force = false): Promise<SupportingDict> {
-  if (!force && supportingCache) return supportingCache
+  if (!force) {
+    if (supportingCache) return supportingCache
+    // 弹窗重新打开时模块缓存已空，先用跨上下文快照顶上，避免首屏等网络
+    const cached = await loadCachedSupportingSites()
+    if (cached) return cached
+  }
   if (supportingRequest) return supportingRequest
 
   supportingRequest = api
