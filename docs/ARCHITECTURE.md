@@ -10,7 +10,7 @@
 - `entrypoints/background.ts`：Service Worker。定时任务（Cookie/UA 同步、
   自动打开站点、备份）、消息路由、扩展更新检查。
 - `entrypoints/content.ts` + `content/`：注入页面的脚本。PT 站点悬浮窗、
-  登录态读取、验证码自动填充、MP 页面桥接、文件选择器。
+  登录态读取、登录凭据与验证码自动填充、MP 页面桥接、文件选择器。
 - `views/` + `components/`：弹窗界面，Vue 3 + Element Plus。12 个页面，
   由 `components/AppShell.vue` 统一外壳。
 - `core/`：与业务无关的基础设施。HTTP 客户端、存储、加密仓库、消息总线、
@@ -32,6 +32,8 @@
 - 所有服务端请求走 `core/http.ts`，自动带 Bearer Token；401/403 由
   `core/auth-session.ts` 统一处理。
 - 明文凭据只在内存中短暂存在，不写日志、不进导出包。
+- 登录填充按页面来源匹配凭据；同站多条时先按用户名去重，仍有多个可填充
+  账号时只向页面下发候选元数据，用户选中后再按用户名获取该条密码。
 
 ## 站点 Cookie/UA 同步链路
 

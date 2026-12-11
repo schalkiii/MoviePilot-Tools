@@ -10,7 +10,7 @@
   [![WXT](https://img.shields.io/badge/WXT-0.19-8b5cf6.svg?style=flat-square)](https://wxt.dev/)
   [![Vue 3](https://img.shields.io/badge/Vue-3.x-42b883.svg?style=flat-square)](https://vuejs.org/)
   [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6.svg?style=flat-square)](https://www.typescriptlang.org/)
-  [![Version](https://img.shields.io/badge/version-2.3.0-1677ff.svg?style=flat-square)](#-当前版本)
+  [![Version](https://img.shields.io/badge/version-2.3.1-1677ff.svg?style=flat-square)](#-当前版本)
   [![License](https://img.shields.io/badge/license-GPL--3.0-green.svg?style=flat-square)](LICENSE)
 </div>
 
@@ -80,6 +80,7 @@ Cookie/UA 管理、站点数据统计、下载任务控制、TOTP 两步验证�
 - **加密保存**：登录账号和密码存放于统一加密私有仓，不额外维护明文持久化副本。
 - **自动保存与更新**：登录时可提示新增或更新凭据。
 - **自动匹配与填充**：根据站点域名匹配凭据，并支持逐条关闭自动保存或自动填充。
+- **同站多账号**：命中多条凭据时先按用户名去重；仍有多个可自动填充账号时，只在页面出现密码框后弹出账号选择，选中后才向后台换取对应密码。
 - **内置分组**：提供 PT站点、内网和自定义分组；内网 IP、`localhost`、`.local` 和本地主机名可自动归类。
 - **自定义分组**：支持创建、重命名、排序和删除自定义分组。
 - **站点屏蔽**：可按站点关闭登录填充、验证码填充或凭据保存提示。
@@ -375,6 +376,13 @@ npm run pack:icons
 ---
 
 ## 🚀 当前版本
+
+### `v2.3.1`
+
+- **✨ 新增功能**：
+  - **同站多账号登录填充**：同一站点命中多条凭据时按用户名去重；仍有多个可自动填充账号时，在页面出现密码框后于右上角弹出账号选择器，选中后才按用户名换取对应密码。
+  - **无密码框页面不弹**：页面没有密码框时不显示账号选择器，避免在 PT 首页、帖子页误打扰。
+- **🔒 安全边界**：后台只向网页下发候选账号的用户名、备注和域名，密码仅在被选中后单独下发。
 
 ### `v2.3.0`
 
