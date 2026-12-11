@@ -72,6 +72,9 @@ vi.mock('../services/mp-backup', () => ({
 import {
   addOrUpdateCredentialFromLogin,
   getCredentialByHost,
+  getCredentialByUsernameForHost,
+  resolveCredentialsForHost,
+  toCredentialOption,
 } from '../services/credential'
 
 afterEach(() => {
@@ -213,5 +216,124 @@ describe('后台凭据运行时读取', () => {
     expect(credentials).toHaveLength(2)
     expect((await getCredentialByHost('http://127.0.0.1:9091'))?.password).toBe('updated-password')
     expect((await getCredentialByHost('http://127.0.0.1:9092'))?.password).toBe('second-password')
+  })
+
+  it('同用户名重复记录只保留可自动填充且更新较新的一条', async () => {
+    mocks.privateStore = {
+      schema: 1,
+      vault: {
+        credentials: [
+          {
+            id: 'dup-disabled-newer',
+            domain: 'https://dup.example-pt.test',
+            username: 'SameUser',
+            password: 'disabled-newer',
+            autoFillEnabled: false,
+            updatedAt: '2026-03-01T00:00:00.000Z',
+          },
+          {
+            id: 'dup-enabled-older',
+            domain: 'https://dup.example-pt.test',
+            username: 'sameuser',
+            password: 'enabled-older',
+            autoFillEnabled: true,
+            updatedAt: '2026-02-01T00:00:00.000Z',
+          },
+          {
+            id: 'dup-enabled-newest',
+            domain: 'https://dup.example-pt.test',
+            username: 'SAMEUSER',
+            password: 'enabled-newest',
+            autoFillEnabled: true,
+            updatedAt: '2026-04-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }
+
+    const resolution = await resolveCredentialsForHost('https://dup.example-pt.test')
+    expect(resolution.candidates).toHaveLength(1)
+    expect(resolution.credential?.password).toBe('enabled-newest')
+    expect((await getCredentialByHost('https://dup.example-pt.test'))?.password).toBe(
+      'enabled-newest',
+    )
+  })
+
+  it('同站多账号返回不含密码的候选列表', async () => {
+    mocks.privateStore = {
+      schema: 1,
+      vault: {
+        credentials: [
+          {
+            id: 'multi-alice',
+            domain: 'https://multi.example-pt.test',
+            username: 'alice',
+            password: 'alice-password',
+            name: 'Alice',
+          },
+          {
+            id: 'multi-bob',
+            domain: 'https://multi.example-pt.test',
+            username: 'bob',
+            password: 'bob-password',
+            name: 'Bob',
+          },
+        ],
+      },
+    }
+
+    await expect(getCredentialByHost('https://multi.example-pt.test')).resolves.toBeNull()
+    const resolution = await resolveCredentialsForHost('https://multi.example-pt.test')
+    expect(resolution.credential).toBeNull()
+    expect(resolution.candidates.map((item) => item.username)).toEqual(['alice', 'bob'])
+
+    const options = resolution.candidates.map(toCredentialOption)
+    expect(options).toEqual([
+      {
+        username: 'alice',
+        name: 'Alice',
+        domain: 'https://multi.example-pt.test',
+        autoFillEnabled: true,
+      },
+      {
+        username: 'bob',
+        name: 'Bob',
+        domain: 'https://multi.example-pt.test',
+        autoFillEnabled: true,
+      },
+    ])
+    expect(options.every((item) => !('password' in item))).toBe(true)
+  })
+
+  it('多账号选择只允许取当前来源下的用户名', async () => {
+    mocks.privateStore = {
+      schema: 1,
+      vault: {
+        credentials: [
+          {
+            id: 'select-alice',
+            domain: 'https://select.example-pt.test',
+            username: 'alice',
+            password: 'alice-password',
+          },
+          {
+            id: 'select-bob',
+            domain: 'https://select.example-pt.test',
+            username: 'bob',
+            password: 'bob-password',
+          },
+        ],
+      },
+    }
+
+    await expect(
+      getCredentialByUsernameForHost('https://select.example-pt.test', 'ALICE'),
+    ).resolves.toEqual(expect.objectContaining({ username: 'alice', password: 'alice-password' }))
+    await expect(
+      getCredentialByUsernameForHost('https://select.example-pt.test', 'nobody'),
+    ).resolves.toBeNull()
+    await expect(
+      getCredentialByUsernameForHost('https://other.example-pt.test', 'alice'),
+    ).resolves.toBeNull()
   })
 })

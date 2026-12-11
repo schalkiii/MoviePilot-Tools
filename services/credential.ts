@@ -332,9 +332,58 @@ function extractExplicitPort(raw?: string): string {
   }
 }
 
-export async function getCredentialByHost(hostOrUrl: string): Promise<PtCredential | null> {
+export interface CredentialOption {
+  username: string
+  name?: string
+  domain: string
+  autoFillEnabled: boolean
+}
+
+export interface CredentialResolution {
+  /** 唯一匹配时才返回完整凭据，避免把多账号密码一次性下发到页面 */
+  credential: PtCredential | null
+  /** 同一用户名已去重，按用户名区分多个账号 */
+  candidates: PtCredential[]
+}
+
+function credentialFreshness(credential: PtCredential): number {
+  return Date.parse(credential.updatedAt || credential.createdAt || '') || 0
+}
+
+function preferDuplicateCredential(left: PtCredential, right: PtCredential): PtCredential {
+  const leftEnabled = left.autoFillEnabled !== false
+  const rightEnabled = right.autoFillEnabled !== false
+  if (leftEnabled !== rightEnabled) return leftEnabled ? left : right
+  return credentialFreshness(right) >= credentialFreshness(left) ? right : left
+}
+
+/** 同一用户名（忽略大小写）只保留一条，优先可自动填充且更新时间较新的记录。 */
+function dedupeCredentialsByUsername(list: PtCredential[]): PtCredential[] {
+  const byUsername = new Map<string, PtCredential>()
+  for (const credential of list) {
+    const key = credential.username.trim().toLowerCase()
+    const previous = byUsername.get(key)
+    byUsername.set(key, previous ? preferDuplicateCredential(previous, credential) : credential)
+  }
+  return [...byUsername.values()]
+}
+
+function finalizeCredentialResolution(candidates: PtCredential[]): CredentialResolution {
+  return {
+    credential: candidates.length === 1 ? candidates[0] : null,
+    candidates,
+  }
+}
+
+/**
+ * 解析当前页面可用的凭据：
+ * - 同用户名重复记录先去重；
+ * - 只有一个账号时直接返回完整凭据；
+ * - 多账号时只返回候选列表，由页面选择后再按用户名单取密码。
+ */
+export async function resolveCredentialsForHost(hostOrUrl: string): Promise<CredentialResolution> {
   const target = normalizeCredentialHost(hostOrUrl)
-  if (!target) return null
+  if (!target) return { credential: null, candidates: [] }
   const targetPort = extractExplicitPort(hostOrUrl)
   const credentials = await loadRuntimeCredentials()
   const direct = credentials.filter((credential) => {
@@ -344,16 +393,7 @@ export async function getCredentialByHost(hostOrUrl: string): Promise<PtCredenti
     if (credPort !== targetPort) return false
     return true
   })
-  if (direct.length === 1) return direct[0]
-  if (direct.length > 1) {
-    if (targetPort) {
-      const exactPortMatches = direct.filter(
-        (credential) => extractExplicitPort(credential.domain) === targetPort,
-      )
-      if (exactPortMatches.length === 1) return exactPortMatches[0]
-    }
-    return null
-  }
+  if (direct.length) return finalizeCredentialResolution(dedupeCredentialsByUsername(direct))
 
   try {
     const [supporting, customAliases] = await Promise.all([
@@ -362,15 +402,38 @@ export async function getCredentialByHost(hostOrUrl: string): Promise<PtCredenti
     ])
     const index = buildDomainAliasIndex(supporting, customAliases)
     const targetSiteIds = findSiteIdsByDomain(index, target)
-    if (targetSiteIds.length !== 1) return null
+    if (targetSiteIds.length !== 1) return { credential: null, candidates: [] }
 
     const matched = credentials.filter((credential) => {
       const credentialSiteIds = findSiteIdsByDomain(index, credential.domain)
       return credentialSiteIds.length === 1 && credentialSiteIds[0] === targetSiteIds[0]
     })
-    return matched.length === 1 ? matched[0] : null
+    return finalizeCredentialResolution(dedupeCredentialsByUsername(matched))
   } catch {
-    return null
+    return { credential: null, candidates: [] }
+  }
+}
+
+export async function getCredentialByHost(hostOrUrl: string): Promise<PtCredential | null> {
+  return (await resolveCredentialsForHost(hostOrUrl)).credential
+}
+
+export async function getCredentialByUsernameForHost(
+  hostOrUrl: string,
+  username: string,
+): Promise<PtCredential | null> {
+  const key = username.trim().toLowerCase()
+  if (!key) return null
+  const { candidates } = await resolveCredentialsForHost(hostOrUrl)
+  return candidates.find((credential) => credential.username.trim().toLowerCase() === key) || null
+}
+
+export function toCredentialOption(credential: PtCredential): CredentialOption {
+  return {
+    username: credential.username,
+    name: credential.name,
+    domain: credential.domain,
+    autoFillEnabled: credential.autoFillEnabled !== false,
   }
 }
 

@@ -15,6 +15,18 @@ interface CredLite {
   autoFillEnabled?: boolean
 }
 
+interface CredentialOption {
+  username: string
+  name?: string
+  domain: string
+  autoFillEnabled: boolean
+}
+
+interface CredentialLookup {
+  credential: CredLite | null
+  candidates: CredentialOption[]
+}
+
 export interface InitPtCredsOptions {
   blacklistPolicy?: Pick<
     EffectiveBlacklistPolicy,
@@ -66,11 +78,26 @@ async function bootstrap(options?: InitPtCredsOptions): Promise<void> {
   }
 }
 
-async function fetchCred(domain: string): Promise<CredLite | null> {
+async function fetchCred(domain: string): Promise<CredentialLookup> {
   try {
-    const data = await sendMessage<{ credential: CredLite | null }>(MSG.PT_GET_CRED, {
+    const data = await sendMessage<CredentialLookup>(MSG.PT_GET_CRED, {
       domain,
     })
+    return {
+      credential: data?.credential || null,
+      candidates: data?.candidates || [],
+    }
+  } catch {
+    return { credential: null, candidates: [] }
+  }
+}
+
+async function fetchCredByUsername(username: string): Promise<CredLite | null> {
+  try {
+    const data = await sendMessage<{ credential: CredLite | null }>(
+      MSG.PT_GET_CRED_BY_USERNAME,
+      { username },
+    )
     return data?.credential || null
   } catch {
     return null
@@ -139,11 +166,11 @@ function fillCredentials(username: string, password: string): boolean {
   }
 }
 
-async function tryAutoFill(host: string): Promise<void> {
-  const cred = await fetchCred(host)
-  if (!cred?.password) return
-  if (cred.autoFillEnabled === false) return
+function canAutoFill(credential: CredLite | null): credential is CredLite {
+  return Boolean(credential?.password) && credential?.autoFillEnabled !== false
+}
 
+function beginAutoFill(credential: CredLite): void {
   let stableSince = 0
   let stopped = false
   let timer = 0
@@ -156,7 +183,7 @@ async function tryAutoFill(host: string): Promise<void> {
   }
   const attempt = () => {
     if (stopped) return
-    if (!fillCredentials(cred.username, cred.password)) {
+    if (!fillCredentials(credential.username, credential.password)) {
       stableSince = 0
       return
     }
@@ -168,6 +195,176 @@ async function tryAutoFill(host: string): Promise<void> {
   attempt()
   timer = window.setInterval(attempt, 250)
   window.setTimeout(stop, 10000)
+}
+
+async function tryAutoFill(host: string): Promise<void> {
+  const lookup = await fetchCred(host)
+  if (canAutoFill(lookup.credential)) {
+    beginAutoFill(lookup.credential)
+    return
+  }
+
+  const candidates = lookup.candidates.filter((item) => item.autoFillEnabled !== false)
+  if (candidates.length === 1) {
+    const selected = await fetchCredByUsername(candidates[0].username)
+    if (canAutoFill(selected)) beginAutoFill(selected)
+    return
+  }
+  if (candidates.length > 1) {
+    showAccountPickerWhenPasswordReady(candidates, (option) => {
+      void (async () => {
+        const selected = await fetchCredByUsername(option.username)
+        if (!canAutoFill(selected)) {
+          showToast('该账号没有可用的密码，未执行自动填充', 'error')
+          return
+        }
+        beginAutoFill(selected)
+      })()
+    })
+  }
+}
+
+/** 非登录页不要因为存在多账号就弹选择框，等密码框真正出现再展示。 */
+function showAccountPickerWhenPasswordReady(
+  options: CredentialOption[],
+  onSelect: (option: CredentialOption) => void,
+): void {
+  const show = () => showAccountPicker(options, onSelect)
+  if (document.querySelector('input[type="password"]')) {
+    show()
+    return
+  }
+
+  let timer = 0
+  const observer = new MutationObserver(() => {
+    if (!document.querySelector('input[type="password"]')) return
+    observer.disconnect()
+    window.clearTimeout(timer)
+    show()
+  })
+  timer = window.setTimeout(() => observer.disconnect(), 5000)
+  observer.observe(document.documentElement || document.body, { childList: true, subtree: true })
+}
+
+/** 同一站点多账号时只展示账号列表，用户选中后再向后台换取该账号密码。 */
+function showAccountPicker(
+  options: CredentialOption[],
+  onSelect: (option: CredentialOption) => void,
+): void {
+  const hostId = 'mp-pt-account-picker-host'
+  document.getElementById(hostId)?.remove()
+
+  const host = document.createElement('div')
+  host.id = hostId
+  host.style.cssText =
+    'position:fixed!important;top:76px!important;right:20px!important;z-index:999999999!important;width:min(320px,calc(100vw - 40px))!important;pointer-events:auto!important;'
+  const parent = document.body || document.documentElement
+  parent.appendChild(host)
+
+  const shadow = host.attachShadow({ mode: 'open' })
+  const dark = isDarkMode()
+  const cardBg = dark ? 'rgba(15,23,42,.98)' : 'rgba(255,255,255,.98)'
+  const borderColor = dark ? 'rgba(71,85,105,.7)' : 'rgba(226,232,240,.95)'
+  const titleColor = dark ? '#f1f5f9' : '#0f172a'
+  const mutedColor = dark ? '#94a3b8' : '#64748b'
+  const itemBg = dark ? 'rgba(30,41,59,.9)' : '#f8fafc'
+  const itemHoverBg = dark ? 'rgba(51,65,85,.95)' : '#eef2f7'
+
+  const card = document.createElement('div')
+  card.setAttribute('role', 'dialog')
+  card.setAttribute('aria-label', '选择登录账号')
+  card.style.cssText = `position:relative!important;box-sizing:border-box!important;width:100%!important;background:${cardBg}!important;border:1px solid ${borderColor}!important;border-radius:12px!important;box-shadow:0 14px 34px rgba(0,0,0,.2)!important;backdrop-filter:blur(12px)!important;padding:14px!important;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif!important;`
+
+  const closeBtn = document.createElement('button')
+  closeBtn.type = 'button'
+  closeBtn.textContent = '×'
+  closeBtn.setAttribute('aria-label', '关闭账号选择')
+  closeBtn.style.cssText = `position:absolute!important;top:8px!important;right:10px!important;width:22px!important;height:22px!important;border:none!important;background:transparent!important;color:${mutedColor}!important;font-size:18px!important;line-height:20px!important;cursor:pointer!important;padding:0!important;`
+
+  const header = document.createElement('div')
+  header.style.cssText = 'display:flex!important;align-items:center!important;gap:9px!important;padding-right:20px!important;'
+
+  const logo = document.createElement('img')
+  try {
+    logo.src = chrome.runtime.getURL('/icons/icon.png')
+  } catch {
+    logo.src = ''
+  }
+  logo.alt = ''
+  logo.style.cssText =
+    'width:28px!important;height:28px!important;border-radius:7px!important;flex-shrink:0!important;display:block!important;'
+
+  const headerText = document.createElement('div')
+  headerText.style.cssText = 'min-width:0!important;'
+
+  const title = document.createElement('div')
+  title.textContent = '选择登录账号'
+  title.style.cssText = `font-size:13px!important;font-weight:700!important;color:${titleColor}!important;line-height:1.3!important;`
+
+  const desc = document.createElement('div')
+  desc.textContent = '该站点有多个账号，选择要自动填充的账号'
+  desc.style.cssText = `font-size:11px!important;color:${mutedColor}!important;line-height:1.4!important;margin-top:1px!important;`
+
+  headerText.appendChild(title)
+  headerText.appendChild(desc)
+  header.appendChild(logo)
+  header.appendChild(headerText)
+
+  const list = document.createElement('div')
+  list.style.cssText =
+    'display:flex!important;flex-direction:column!important;gap:6px!important;margin-top:12px!important;max-height:260px!important;overflow:auto!important;'
+
+  for (const option of options) {
+    const item = document.createElement('button')
+    item.type = 'button'
+    item.style.cssText = `display:flex!important;flex-direction:column!important;align-items:flex-start!important;gap:2px!important;width:100%!important;box-sizing:border-box!important;padding:8px 10px!important;border:1px solid ${borderColor}!important;border-radius:8px!important;background:${itemBg}!important;color:${titleColor}!important;cursor:pointer!important;text-align:left!important;font-family:inherit!important;`
+    item.onmouseenter = () => item.style.setProperty('background', itemHoverBg, 'important')
+    item.onmouseleave = () => item.style.setProperty('background', itemBg, 'important')
+
+    const username = document.createElement('span')
+    username.textContent = option.username || '未命名账号'
+    username.style.cssText =
+      'font-size:12px!important;font-weight:600!important;line-height:1.35!important;word-break:break-all!important;'
+
+    const meta = document.createElement('span')
+    const metaText = [option.name, option.domain]
+      .map((value) => (value || '').trim())
+      .filter(Boolean)
+      .join(' · ')
+    meta.textContent = metaText || '已保存凭据'
+    meta.style.cssText = `font-size:10px!important;color:${mutedColor}!important;line-height:1.35!important;word-break:break-all!important;`
+
+    item.appendChild(username)
+    item.appendChild(meta)
+    item.onclick = () => {
+      dismiss()
+      onSelect(option)
+    }
+    list.appendChild(item)
+  }
+
+  card.appendChild(closeBtn)
+  card.appendChild(header)
+  card.appendChild(list)
+  shadow.appendChild(card)
+
+  const timer = window.setTimeout(dismiss, 30000)
+
+  function dismiss(): void {
+    window.clearTimeout(timer)
+    document.removeEventListener('keydown', onKeydown, true)
+    host.remove()
+  }
+
+  function onKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+    dismiss()
+  }
+
+  closeBtn.onclick = dismiss
+  document.addEventListener('keydown', onKeydown, true)
 }
 
 function setupLazyLoginDetection(): void {

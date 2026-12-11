@@ -45,6 +45,8 @@ export const MSG = {
   FILL_TOTP: 'FILL_TOTP',
   /** content → background：按域名取解密凭据（需已解锁 / session 可恢复） */
   PT_GET_CRED: 'PT_GET_CRED',
+  /** content → background：同站多账号时按用户名取选中账号的完整凭据 */
+  PT_GET_CRED_BY_USERNAME: 'PT_GET_CRED_BY_USERNAME',
   /** content → background：登录后新增/更新凭据 */
   PT_SAVE_CRED: 'PT_SAVE_CRED',
   /** content → background：加入黑名单（拦截登录填充 + 保存提示） */

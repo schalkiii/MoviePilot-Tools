@@ -19,7 +19,9 @@ import {
 } from '../services/site-auto-open'
 import {
   addOrUpdateCredentialFromLogin,
-  getCredentialByHost,
+  getCredentialByUsernameForHost,
+  resolveCredentialsForHost,
+  toCredentialOption,
   upsertBlacklistRule,
 } from '../services/credential'
 import {
@@ -147,8 +149,23 @@ export default defineBackground(() => {
   onMessage(MSG.PT_GET_CRED, async (payload, sender) => {
     const fallback = String((payload as { domain?: string })?.domain || '')
     const trusted = resolveTrustedSender(sender, fallback)
+    if (!trusted) return { credential: null, candidates: [] }
+    const resolved = await resolveCredentialsForHost(trusted.origin)
+    return {
+      credential: resolved.credential,
+      candidates: resolved.candidates.map(toCredentialOption),
+    }
+  })
+
+  // content：同站多账号时只按用户名校验并下发被选中的那一条完整凭据
+  onMessage(MSG.PT_GET_CRED_BY_USERNAME, async (payload, sender) => {
+    const p = (payload || {}) as { username?: string; domain?: string }
+    const trusted = resolveTrustedSender(sender, String(p.domain || ''))
     if (!trusted) return { credential: null }
-    const credential = await getCredentialByHost(trusted.origin)
+    const credential = await getCredentialByUsernameForHost(
+      trusted.origin,
+      String(p.username || ''),
+    )
     return { credential }
   })
 
