@@ -61,13 +61,15 @@
   `publish-edge.yml` 只负责把 Release 包提交到 Edge 商店。
 - 本机部署目录是 `C:\CommonTools\Edge\Ext\MoviePilot-Tools-v1.3.4`，
   更新后要在 `edge://extensions` 重新加载。
+- 覆盖部署目录前，同级建 `.bak-YYYYMMDD-<主题>` 备份；只保留最近一份作回滚点，
+  旧备份确认新版本稳定后再清。
 
 ## 测试
 
 - `tests/` 下按模块命名，`vitest` node 环境；`chrome.*`、`core/http`、
   存储仓库在用例里 mock。
-- `npm test` 跑全量；`npm run test:coverage` 出覆盖率，当前基线见
-  `docs/AUDIT-REPORT-*`。
+- `npm test` 跑全量；`npm run test:coverage` 生成 `coverage/`。
+  `docs/AUDIT-REPORT-*` 是 2026-12-08 的历史审计记录，只作追溯，不再作为当前覆盖率基线。
 - 服务层测试关注解析、回退和边界；界面交互没有自动化覆盖。
 
 ## 改功能去哪
