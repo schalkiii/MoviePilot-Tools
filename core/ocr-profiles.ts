@@ -3,6 +3,8 @@
 // `ppocr_rec` 使用 RGB 高 48、ImageNet 归一化与末位 blank 的 CTC logits。
 
 export type OcrProfileId = 'ddddocr' | 'ppocr_rec'
+/** auto：按图像统计选择去彩/提色；preserve-color：强制走通用灰度，保留彩色字形。 */
+export type OcrPreprocessMode = 'auto' | 'preserve-color'
 
 export interface PreprocessResult {
   data: Float32Array
@@ -51,19 +53,28 @@ export function loadImageEl(base64: string): Promise<HTMLImageElement> {
 export async function preprocess(
   profile: OcrProfileId,
   imageBase64: string,
+  mode: OcrPreprocessMode = 'auto',
 ): Promise<PreprocessResult> {
   if (profile === 'ppocr_rec') return preprocessPpocrRec(imageBase64)
-  return preprocessDdddocr(imageBase64)
+  return preprocessDdddocr(imageBase64, mode === 'preserve-color')
 }
 
 const COLOR_NOISE_CHROMA = 32
 const COLOR_NOISE_RATIO = 0.01
 const NEUTRAL_DARK_RATIO = 0.005
 const COLOR_TEXT_INK_THRESHOLD = 36
+/** 彩色字形的亮度上限；高于此值视为浅色背景或彩色噪点。 */
+const COLOR_TEXT_DARK_MAX_LUMINANCE = 170
+/** 判定“彩色字形占主导”所需的最少深色彩色像素，避免小图抖动。 */
+const COLOR_TEXT_MIN_PIXELS = 8
 
 /**
  * 白底黑字验证码常叠加彩色圆块、星形和散点。检测到足量彩色像素时，
  * 白化高色差像素，仅保留低色差的黑/灰字符，并拉伸字符与白底的对比度。
+ *
+ * 但部分站点（如 dmhy）的验证码本身就是彩色字符，只夹带一个深色字符。
+ * 这类图若走保黑去彩，会把大部分字形一起抹掉，只剩 1 位。统计深色彩色像素
+ * 与中性深色像素的比例，彩色字形明显占多数时返回 null，交回通用灰度路径。
  */
 export function suppressColorCaptchaNoise(
   rgba: Uint8ClampedArray,
@@ -72,6 +83,7 @@ export function suppressColorCaptchaNoise(
   if (!pixelCount) return null
 
   let colored = 0
+  let coloredDark = 0
   let neutralDark = 0
   for (let i = 0; i < rgba.length; i += 4) {
     if (rgba[i + 3] === 0) continue
@@ -81,13 +93,21 @@ export function suppressColorCaptchaNoise(
     const max = Math.max(r, g, b)
     const min = Math.min(r, g, b)
     const chroma = max - min
-    if (chroma >= COLOR_NOISE_CHROMA) colored++
-    else if (0.2126 * r + 0.7152 * g + 0.0722 * b < 128) neutralDark++
+    const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if (chroma >= COLOR_NOISE_CHROMA) {
+      colored++
+      if (luminance < COLOR_TEXT_DARK_MAX_LUMINANCE) coloredDark++
+    } else if (luminance < 128) {
+      neutralDark++
+    }
   }
   if (
     colored / pixelCount < COLOR_NOISE_RATIO ||
     neutralDark / pixelCount < NEUTRAL_DARK_RATIO
   ) {
+    return null
+  }
+  if (coloredDark >= COLOR_TEXT_MIN_PIXELS && coloredDark > neutralDark * 2) {
     return null
   }
 
@@ -170,7 +190,10 @@ export function extractColorCaptchaText(
 }
 
 /** ddddocr 输入规格：白底、灰度、高 64、除以 255、形状 [1,1,64,W]、输入名 input1。 */
-async function preprocessDdddocr(imageBase64: string): Promise<PreprocessResult> {
+async function preprocessDdddocr(
+  imageBase64: string,
+  preserveColor = false,
+): Promise<PreprocessResult> {
   const TARGET_H = 64
   const img = await loadImageEl(imageBase64)
   const sw = Math.max(1, img.naturalWidth || img.width)
@@ -188,8 +211,10 @@ async function preprocessDdddocr(imageBase64: string): Promise<PreprocessResult>
   const { data } = ctx.getImageData(0, 0, sw, sh)
 
   // 黑字彩色干扰图保黑去彩；彩色字符图保留全部字色并去细线；其余使用标准灰度。
-  const specialized =
-    suppressColorCaptchaNoise(data) ?? extractColorCaptchaText(data, sw, sh)
+  // preserve-color 由识别失败后的重试路径传入，跳过两类彩色专用处理。
+  const specialized = preserveColor
+    ? null
+    : (suppressColorCaptchaNoise(data) ?? extractColorCaptchaText(data, sw, sh))
   const gray = specialized ?? new Uint8ClampedArray(sw * sh)
   if (!specialized) {
     for (let i = 0, p = 0; i < data.length; i += 4, p++) {

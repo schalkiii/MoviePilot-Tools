@@ -10,7 +10,7 @@
   [![WXT](https://img.shields.io/badge/WXT-0.19-8b5cf6.svg?style=flat-square)](https://wxt.dev/)
   [![Vue 3](https://img.shields.io/badge/Vue-3.x-42b883.svg?style=flat-square)](https://vuejs.org/)
   [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6.svg?style=flat-square)](https://www.typescriptlang.org/)
-  [![Version](https://img.shields.io/badge/version-2.3.1-1677ff.svg?style=flat-square)](#-当前版本)
+  [![Version](https://img.shields.io/badge/version-2.3.2-1677ff.svg?style=flat-square)](#-当前版本)
   [![License](https://img.shields.io/badge/license-GPL--3.0-green.svg?style=flat-square)](LICENSE)
 </div>
 
@@ -376,6 +376,11 @@ npm run pack:icons
 ---
 
 ## 🚀 当前版本
+
+### `v2.3.2`
+
+- **🐛 BUG 修复**：
+  - 修复 dmhy 等彩色字符验证码被「保黑去彩」误删字形、只识别出 1 位导致自动填写失败的问题；彩色字形占多数时改走灰度路径，位数不符时再保留彩色字形重试一次。
 
 ### `v2.3.1`
 

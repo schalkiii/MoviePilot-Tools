@@ -81,6 +81,23 @@ describe('验证码识别结果完整性', () => {
     expect(result).toEqual({ text: 'A1B2', raw: 'A1B2', source: 'server' })
   })
 
+  it('离线结果位数不符时保留彩色字形重试，成功则不再降级', async () => {
+    mocks.storage.set(STORAGE_KEYS.WEB_EMBED_FEATURES, { captchaOfflineOcrEnabled: true })
+    mocks.forwardToOffscreen
+      .mockResolvedValueOnce('P')
+      .mockResolvedValueOnce('SPNPF')
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ result: '' }),
+    })))
+
+    const result = await recognizeCaptchaInBackground('base64-image', { expectedLength: 5 })
+
+    expect(result).toEqual({ text: 'SPNPF', raw: 'SPNPF', source: 'offline' })
+    expect(mocks.forwardToOffscreen).toHaveBeenCalledTimes(2)
+    expect(mocks.forwardToOffscreen.mock.calls[1][1]).toMatchObject({ preserveColor: true })
+  })
+
   it('所有来源位数都不符时明确失败而不是填充短结果', async () => {
     mocks.storage.set(STORAGE_KEYS.WEB_EMBED_FEATURES, { captchaOfflineOcrEnabled: true })
     mocks.forwardToOffscreen.mockResolvedValue('A7')

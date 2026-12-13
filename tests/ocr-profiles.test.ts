@@ -62,6 +62,19 @@ describe('彩色干扰验证码预处理', () => {
 
     expect(suppressColorCaptchaNoise(rgba)).toBeNull()
   })
+
+  it('彩色字形占多数、只夹带少量深色字符时不进入保黑去彩路径', () => {
+    const pixels: number[][] = []
+    // 10 个深色彩色字形像素（模拟 dmhy 的彩色字符）
+    for (let i = 0; i < 10; i++) pixels.push([190, 70, 70])
+    // 3 个中性深色像素（模拟其中一个黑色字符）
+    for (let i = 0; i < 3; i++) pixels.push([60, 60, 60])
+    // 浅色背景
+    for (let i = 0; i < 7; i++) pixels.push([255, 255, 255])
+    const rgba = new Uint8ClampedArray(pixels.flatMap((p) => [...p, 255]))
+
+    expect(suppressColorCaptchaNoise(rgba)).toBeNull()
+  })
 })
 
 describe('彩色字符细线验证码预处理', () => {

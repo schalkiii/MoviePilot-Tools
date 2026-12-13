@@ -25,7 +25,7 @@ export interface CookieUaSkipDetail {
   api: number
   /** 没有读到登录态 */
   noCookie: number
-  /** Cookie/UA 与服务端一致 */
+  /** Cookie/UA 无变化，无需同步 */
   noDiff: number
 }
 

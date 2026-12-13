@@ -167,16 +167,37 @@ export async function recognizeCaptchaInBackground(
   // 启用离线 OCR 时优先本地识别；本地模型缺失时允许继续使用服务端识别。
   // 服务端不可达或识别失败时将原因写入 errors。
   if (localEnabled) {
+    let offlineText = ''
+    let offlineError: unknown = null
     try {
-      const text = await recognizeOfflineInBackground(image)
-      if (isUsableCaptchaText(text, expectedLength)) return finish(text, 'offline')
+      offlineText = await recognizeOfflineInBackground(image)
+    } catch (e) {
+      offlineError = e
+    }
+    if (isUsableCaptchaText(offlineText, expectedLength)) {
+      return finish(offlineText, 'offline')
+    }
+
+    // 彩色字符验证码可能被“保黑去彩”误删字形（如 dmhy 只识别出 1 位）。
+    // 位数不符时强制保留彩色字形再识别一次，仍不合格才降级到服务端。
+    try {
+      const retryText = await recognizeOfflineInBackground(image, { preserveColor: true })
+      if (isUsableCaptchaText(retryText, expectedLength)) {
+        return finish(retryText, 'offline')
+      }
+      if (!offlineText) offlineText = retryText
+    } catch (e) {
+      if (!offlineError) offlineError = e
+    }
+
+    if (offlineError) {
+      errors.push(`离线 OCR: ${String(offlineError)}`)
+    } else {
       errors.push(
-        text
-          ? `离线 OCR 位数不符（识别 ${sanitizeCaptchaText(text).length} 位，预期 ${expectedLength} 位）`
+        offlineText
+          ? `离线 OCR 位数不符（识别 ${sanitizeCaptchaText(offlineText).length} 位，预期 ${expectedLength} 位）`
           : '离线 OCR 结果为空',
       )
-    } catch (e) {
-      errors.push(`离线 OCR: ${String(e)}`)
     }
   }
 
@@ -409,7 +430,10 @@ async function recognizeViaAi(
  * 2) 只把 modelId/profile 传给 offscreen，由 offscreen 读 IndexedDB 二进制
  *    （28MB 模型经 sendMessage 会丢失，不能传 modelBytes）
  */
-export async function recognizeOfflineInBackground(image: string): Promise<string> {
+export async function recognizeOfflineInBackground(
+  image: string,
+  options: { preserveColor?: boolean } = {},
+): Promise<string> {
   // 胶水脚本内置；WASM + 模型需导入离线包 / 分别导入
   const runtime = await getOcrRuntimeStatus()
   if (!runtime.ready) {
@@ -425,6 +449,7 @@ export async function recognizeOfflineInBackground(image: string): Promise<strin
     image,
     modelId: model.modelId,
     profile: model.profile,
+    preserveColor: options.preserveColor === true,
   })
   if (!text) throw new Error('离线 OCR 结果为空')
   return text

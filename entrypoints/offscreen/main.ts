@@ -67,6 +67,8 @@ interface ActiveModelPayload {
   modelId?: string
   profile?: OcrProfileId
   image?: string
+  /** 识别位数不符时由 background 重试，强制保留彩色字形 */
+  preserveColor?: boolean
 }
 
 interface SessionCache {
@@ -173,7 +175,11 @@ async function recognize(payload: unknown): Promise<string> {
 
   const o = await ensureOrtEnv()
   const { session, labels, profile, inputHint } = await ensureSession(p, o)
-  const input = await preprocess(profile, image)
+  const input = await preprocess(
+    profile,
+    image,
+    p.preserveColor ? 'preserve-color' : 'auto',
+  )
   const preferred = input.inputName || inputHint || session.inputNames[0]
   const name = session.inputNames.includes(preferred)
     ? preferred

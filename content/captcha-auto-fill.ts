@@ -1258,7 +1258,9 @@ async function processCaptcha(): Promise<boolean> {
     })
 
     // 动态验证码 URL 常在每次请求时刷新服务端 Session；只能读取页面已显示的图片，禁止 fetch 原地址。
-    const base64Img = await captureCaptchaImage(image, { upscale: true })
+    // 按页面原始像素截取。ddddocr 预处理会统一缩放到高 64，
+    // 这里再放大一次只会引入最近邻块状边缘（实测会把 dmhy 的 S 读成 5）。
+    const base64Img = await captureCaptchaImage(image, { upscale: false })
     log('已截取页面验证码图片', { offlinePreferred: captchaOfflinePreferred })
 
     if (!isExtensionContextValid()) {
