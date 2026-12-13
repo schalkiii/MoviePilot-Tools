@@ -1,6 +1,7 @@
 // Cookie/UA 自动更新：读取浏览器各站点有效会话 Cookie/UA，同步到 MP 服务器站点配置
 // Cookie 和 UA 在每日首次运行及配置的固定间隔到期时更新。
 import { STORAGE_KEYS, storageGet, storageSet } from '../core/storage'
+import type { Site } from '../core/types'
 import {
   fetchSites,
   hasCookieDiff,
@@ -48,6 +49,21 @@ export interface CookieUaConfig {
   intervalEnabled: boolean
   /** 定时间隔（分钟） */
   intervalMinutes: number
+}
+
+/** 界面进度回调：一次同步开始 / 逐站开始 / 逐站结束 */
+export interface CookieUaSyncHooks {
+  onStart?(total: number): void
+  onSiteStart?(site: Site, index: number, total: number): void
+  onSiteDone?(site: Site, status: 'updated' | 'failed' | 'skipped', message: string): void
+}
+
+const SKIP_MESSAGES: Record<keyof CookieUaSkipDetail, string> = {
+  disabled: '站点已禁用，跳过',
+  updateDisabled: '站点关闭了自动更新，跳过',
+  api: 'API 站点，无需浏览器 Cookie',
+  noCookie: '未读取到登录态，跳过',
+  noDiff: 'Cookie/UA 无变化，跳过',
 }
 
 /** Cookie 和 UA 自动更新的可选间隔。 */
@@ -119,15 +135,16 @@ let activeSyncTask: Promise<CookieUaSyncResult> | null = null
 /** 立即同步：遍历站点，仅对存在有效浏览器登录会话且确有 CK/UA 差异的站点执行同步 */
 export function syncCookieUa(
   _reason: 'daily' | 'interval' | 'manual' = 'manual',
+  hooks: CookieUaSyncHooks = {},
 ): Promise<CookieUaSyncResult> {
   if (activeSyncTask) return activeSyncTask
-  activeSyncTask = runSyncCookieUaOnce().finally(() => {
+  activeSyncTask = runSyncCookieUaOnce(hooks).finally(() => {
     activeSyncTask = null
   })
   return activeSyncTask
 }
 
-async function runSyncCookieUaOnce(): Promise<CookieUaSyncResult> {
+async function runSyncCookieUaOnce(hooks: CookieUaSyncHooks): Promise<CookieUaSyncResult> {
   const [sites, customAliases] = await Promise.all([fetchSites(), loadCustomDomainAliases()])
   const ua = globalThis.navigator?.userAgent ?? ''
   const result: CookieUaSyncResult = {
@@ -136,18 +153,24 @@ async function runSyncCookieUaOnce(): Promise<CookieUaSyncResult> {
     skippedDetail: { disabled: 0, updateDisabled: 0, api: 0, noCookie: 0, noDiff: 0 },
     failed: [],
   }
-  const skip = (reason: keyof CookieUaSkipDetail): void => {
+  const total = sites.length
+  hooks.onStart?.(total)
+  const skip = (site: Site, reason: keyof CookieUaSkipDetail): void => {
     result.skipped++
     result.skippedDetail[reason]++
+    hooks.onSiteDone?.(site, 'skipped', SKIP_MESSAGES[reason])
   }
 
+  let index = 0
   for (const site of sites) {
+    index++
+    hooks.onSiteStart?.(site, index, total)
     if (!site.id || (!site.url && !site.domain)) {
-      skip('noCookie')
+      skip(site, 'noCookie')
       continue
     }
     if (isApiSite(site)) {
-      skip('api')
+      skip(site, 'api')
       continue
     }
 
@@ -156,30 +179,30 @@ async function runSyncCookieUaOnce(): Promise<CookieUaSyncResult> {
       loadUpdateDisableState(site),
     ])
     if (isDisabled) {
-      skip('disabled')
+      skip(site, 'disabled')
       continue
     }
     if (isUpdateDisabled) {
-      skip('updateDisabled')
+      skip(site, 'updateDisabled')
       continue
     }
 
     const cookie = await resolveEffectiveSiteBrowserCookie(site, customAliases)
     if (!cookie) {
-      skip('noCookie')
+      skip(site, 'noCookie')
       continue
     }
     const hasAuth =
       hasValidBrowserSession(cookie) || hasConfiguredCookieNameMatch(site.cookie, cookie)
     if (!hasAuth) {
-      skip('noCookie')
+      skip(site, 'noCookie')
       continue
     }
 
     const ckChanged = hasCookieDiff(site.cookie, cookie)
     const uaChanged = hasUADiff(site.ua, ua, { isApi: false, serverCookie: site.cookie })
     if (!ckChanged && !uaChanged) {
-      skip('noDiff')
+      skip(site, 'noDiff')
       continue
     }
 
@@ -189,8 +212,11 @@ async function runSyncCookieUaOnce(): Promise<CookieUaSyncResult> {
     )
     if (outcome.ok) {
       result.updated++
+      hooks.onSiteDone?.(site, 'updated', 'Cookie/UA 已更新')
     } else {
-      result.failed.push({ name: siteLabel(site), message: outcome.message || '更新失败' })
+      const message = outcome.message || '更新失败'
+      result.failed.push({ name: siteLabel(site), message })
+      hooks.onSiteDone?.(site, 'failed', message)
     }
   }
   return result

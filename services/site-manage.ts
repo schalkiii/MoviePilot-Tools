@@ -762,7 +762,7 @@ export async function resolveEffectiveSiteBrowserCookie(
 /** 将浏览器 Cookie/UA 同步（更新）到服务器 */
 export async function syncSiteToServer(
   site: Site,
-  options: { customAliases?: SiteDomainAlias[] } = {},
+  options: { customAliases?: SiteDomainAlias[]; onStep?: (step: string) => void } = {},
 ): Promise<SiteApiOutcome> {
   const browserUA = normalizeUA(globalThis.navigator?.userAgent)
   const isApi = isApiSite(site)
@@ -772,6 +772,7 @@ export async function syncSiteToServer(
   if (resolvedCookie) {
     resolvedCookie = serializeCookieMap(normalizeCookies(resolvedCookie))
   } else if (!isApi) {
+    options.onStep?.('读取浏览器 Cookie')
     resolvedCookie = await resolveEffectiveSiteBrowserCookie(site, options.customAliases)
   }
 
@@ -790,16 +791,19 @@ export async function syncSiteToServer(
   // MoviePilot V3 提供专用 `/api/v1/site/cookie/{id}/set` 接口：仅更新 Cookie 与 UA，不改写其他站点字段
   if (!isApi && site.id && site.id > 0 && nextCookie) {
     try {
+      options.onStep?.('调用专用 Cookie 接口')
       const directRes = await api.post(`/api/v1/site/cookie/${site.id}/set`, {
         cookie: nextCookie,
         ua: nextUA,
       })
       if (directRes.ok) {
+        options.onStep?.('专用接口写入成功')
         return siteMutationOutcome(directRes)
       }
       if (directRes.status !== 0 && directRes.status !== 404 && directRes.status !== 405) {
         return siteMutationOutcome(directRes)
       }
+      options.onStep?.(`专用接口不可用（HTTP ${directRes.status}），改用整对象更新`)
     } catch {
       /* 运行环境不支持直设接口时回退全量站点更新接口 */
     }
@@ -808,6 +812,7 @@ export async function syncSiteToServer(
   const updateData: Site = isApi
     ? { ...site, ua: nextUA }
     : { ...site, cookie: nextCookie, ua: nextUA }
+  options.onStep?.('调用站点整对象更新接口')
   return updateSite(updateData)
 }
 

@@ -53,6 +53,8 @@
         </main>
       </div>
     </div>
+    <!-- 同步进度与日志：站点页 / 设置页共用，挂在根节点上避免切页丢失 -->
+    <SyncLogDialog />
   </div>
 </template>
 
@@ -82,6 +84,7 @@ import {
 } from '@mdi/js'
 import Sidebar from './Sidebar.vue'
 import TopBar from './TopBar.vue'
+import SyncLogDialog from './SyncLogDialog.vue'
 import LoginView from '../views/LoginView.vue'
 import PinUnlockView from '../views/PinUnlockView.vue'
 import SiteManageView from '../views/SiteManageView.vue'

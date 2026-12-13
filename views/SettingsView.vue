@@ -687,6 +687,7 @@
         <el-button size="small" type="primary" :loading="cookieUaSyncing" @click="onSyncNow">
           立即同步
         </el-button>
+        <el-button size="small" @click="openSyncLog">同步日志</el-button>
       </div>
     </el-card>
 
@@ -1565,7 +1566,15 @@ import {
   syncCookieUa,
   COOKIE_UA_INTERVAL_PRESETS,
   type CookieUaConfig,
+  type CookieUaSyncHooks,
 } from '../services/cookie-sync'
+import {
+  finishSyncRun,
+  openSyncLog,
+  pushSyncLog,
+  startSyncRun,
+  updateSyncProgress,
+} from '../components/sync-log-state'
 import {
   loadSiteAutoOpenConfig,
   saveSiteAutoOpenConfig,
@@ -2649,8 +2658,45 @@ async function saveCookieUa(): Promise<void> {
 
 async function onSyncNow(): Promise<void> {
   cookieUaSyncing.value = true
+  startSyncRun('auto', '同步 Cookie 和 UserAgent')
+  pushSyncLog('info', '开始扫描站点登录状态')
+  let done = 0
+  let updated = 0
+  let failed = 0
+  const hooks: CookieUaSyncHooks = {
+    onStart(total) {
+      updateSyncProgress({ total })
+      pushSyncLog('info', `共 ${total} 个站点待检查`)
+    },
+    onSiteStart(_site, index, total) {
+      updateSyncProgress({ done: index - 1 })
+      pushSyncLog('info', `检查站点（${index}/${total}）`)
+    },
+    onSiteDone(site, status, message) {
+      done++
+      if (status === 'updated') updated++
+      else if (status === 'failed') failed++
+      const label = site.name || site.domain || String(site.id ?? '')
+      pushSyncLog(
+        status === 'updated' ? 'success' : status === 'failed' ? 'error' : 'info',
+        message,
+        label,
+      )
+      updateSyncProgress({ done, updated, failed })
+    },
+  }
   try {
-    const result = await syncCookieUa('manual')
+    const result = await syncCookieUa('manual', hooks)
+    pushSyncLog(
+      result.failed.length ? 'warning' : 'success',
+      `结束：更新 ${result.updated} 个，跳过 ${result.skipped} 个，失败 ${result.failed.length} 个`,
+    )
+    updateSyncProgress({
+      done: result.updated + result.skipped + result.failed.length,
+      updated: result.updated,
+      failed: result.failed.length,
+      skipped: result.skipped,
+    })
     if (result.failed.length) {
       const detail = result.failed
         .slice(0, 3)
@@ -2667,9 +2713,11 @@ async function onSyncNow(): Promise<void> {
       ElMessage.success(`已同步 ${result.updated} 个站点${skipText}`)
     }
   } catch (e) {
+    pushSyncLog('error', `同步失败：${String(e)}`)
     ElMessage.error(`同步失败：${String(e)}`)
   } finally {
     cookieUaSyncing.value = false
+    await finishSyncRun()
   }
 }
 

@@ -81,6 +81,9 @@
         >
           <svg viewBox="0 0 24 24" class="sm-btn-icon"><path :d="mdiUpload" /></svg>更新
         </el-button>
+        <el-button size="small" class="sm-tool-btn" title="查看同步进度与日志" @click="openSyncLog">
+          <svg viewBox="0 0 24 24" class="sm-btn-icon"><path :d="mdiTextBoxOutline" /></svg>日志
+        </el-button>
       </div>
     </div>
 
@@ -610,6 +613,7 @@ import {
   mdiAccount,
   mdiKey,
   mdiApi,
+  mdiTextBoxOutline,
 } from '@mdi/js'
 import {
   fetchSites,
@@ -629,6 +633,7 @@ import {
   migrateSiteFilters,
   DEFAULT_SITE_FILTERS,
   isApiSite,
+  siteLabel,
   type SiteFilterKey,
   type SupportingDict,
 } from '../services/site-manage'
@@ -646,6 +651,14 @@ import {
   removeCustomDomainAlias,
   swapPrimaryDomainAlias,
 } from '../services/site-domain-alias'
+import {
+  finishSyncRun,
+  isSyncRunning,
+  openSyncLog,
+  pushSyncLog,
+  startSyncRun,
+  updateSyncProgress,
+} from '../components/sync-log-state'
 
 const sites = ref<Site[]>([])
 const siteRows = ref<SiteRow[]>([])
@@ -1016,6 +1029,10 @@ async function openAll(): Promise<void> {
 async function overwriteAll(): Promise<void> {
   const list = filteredSites.value.filter((s) => showOverwrite(s))
   if (!list.length) return
+  if (isSyncRunning()) {
+    ElMessage.info('已有同步任务正在进行，请稍候')
+    return
+  }
   try {
     await confirmAction(`确定将 ${list.length} 个站点的服务器 Cookie 覆盖到浏览器吗？`, {
       title: '确认覆盖',
@@ -1025,16 +1042,37 @@ async function overwriteAll(): Promise<void> {
   } catch {
     return
   }
+  startSyncRun('batch', `批量覆盖 ${list.length} 个站点`, list.length)
+  pushSyncLog('info', `开始批量覆盖，共 ${list.length} 个站点`)
   let ok = 0
   const fails: string[] = []
-  for (const s of list) {
-    try {
-      const res = await overwriteSiteCookie(s)
-      if (res.ok) ok++
-      else fails.push(`${s.name || s.domain || s.id}: ${res.failed.join(', ') || '未知'}`)
-    } catch {
-      fails.push(`${s.name || s.domain || s.id || ''}`)
+  try {
+    for (const [i, s] of list.entries()) {
+      const label = siteLabel(s)
+      pushSyncLog('info', `开始（${i + 1}/${list.length}）`, label)
+      try {
+        const res = await overwriteSiteCookie(s)
+        if (res.ok) {
+          ok++
+          pushSyncLog('success', '覆盖成功', label)
+        } else {
+          const msg = res.failed.join(', ') || '未知错误'
+          fails.push(`${label}: ${msg}`)
+          pushSyncLog('error', msg, label)
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : '覆盖失败'
+        fails.push(`${label}: ${msg}`)
+        pushSyncLog('error', msg, label)
+      }
+      updateSyncProgress({ done: i + 1, updated: ok, failed: fails.length })
     }
+    pushSyncLog(
+      fails.length ? 'warning' : 'success',
+      `结束：成功 ${ok} 个，失败 ${fails.length} 个`,
+    )
+  } finally {
+    await finishSyncRun()
   }
   await refresh()
   if (fails.length) {
@@ -1047,6 +1085,10 @@ async function overwriteAll(): Promise<void> {
 async function updateAll(): Promise<void> {
   const list = filteredSites.value.filter(isSitePendingUpdate)
   if (!list.length) return
+  if (isSyncRunning()) {
+    ElMessage.info('已有同步任务正在进行，请稍候')
+    return
+  }
   try {
     await confirmAction(`确定要更新 ${list.length} 个有差异的站点信息吗？`, {
       title: '确认更新',
@@ -1056,16 +1098,36 @@ async function updateAll(): Promise<void> {
   } catch {
     return
   }
+  startSyncRun('batch', `批量更新 ${list.length} 个站点`, list.length)
+  pushSyncLog('info', `开始批量更新，共 ${list.length} 个站点`)
   let ok = 0
   const fails: string[] = []
-  for (const s of list) {
-    try {
-      const result = await syncSiteToServer(s, { customAliases: customAliasesCache.value })
-      if (result.ok) ok++
-      else fails.push(`${s.name || s.domain || s.id}: ${result.message || '更新失败'}`)
-    } catch {
-      fails.push(`${s.name || s.domain || s.id}: 更新失败`)
+  try {
+    for (const [i, s] of list.entries()) {
+      const label = siteLabel(s)
+      pushSyncLog('info', `开始（${i + 1}/${list.length}）`, label)
+      try {
+        const result = await syncSiteToServer(s, { customAliases: customAliasesCache.value })
+        if (result.ok) {
+          ok++
+          pushSyncLog('success', '更新成功', label)
+        } else {
+          fails.push(`${label}: ${result.message || '更新失败'}`)
+          pushSyncLog('error', result.message || '更新失败', label)
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : '更新失败'
+        fails.push(`${label}: ${msg}`)
+        pushSyncLog('error', msg, label)
+      }
+      updateSyncProgress({ done: i + 1, updated: ok, failed: fails.length })
     }
+    pushSyncLog(
+      fails.length ? 'warning' : 'success',
+      `结束：成功 ${ok} 个，失败 ${fails.length} 个`,
+    )
+  } finally {
+    await finishSyncRun()
   }
   await refresh()
   if (fails.length) {
@@ -1077,29 +1139,67 @@ async function updateAll(): Promise<void> {
 
 // 单站操作
 async function doOverwrite(s: Site): Promise<void> {
+  if (isSyncRunning()) {
+    ElMessage.info('已有同步任务正在进行，请稍候')
+    return
+  }
+  const label = siteLabel(s)
+  startSyncRun('single', `覆盖 Cookie：${label}`, 1)
+  pushSyncLog('info', '从服务器读取 Cookie 并写入浏览器', label)
   try {
     const res = await overwriteSiteCookie(s)
     if (!res.ok) {
-      ElMessage.error(`覆盖失败：${res.failed.join(', ') || '未知'}`)
+      const msg = res.failed.join(', ') || '未知错误'
+      pushSyncLog('error', msg, label)
+      updateSyncProgress({ done: 1, failed: 1 })
+      await finishSyncRun()
+      ElMessage.error(`覆盖失败：${msg}`)
       return
     }
+    pushSyncLog('success', 'Cookie 覆盖成功', label)
+    updateSyncProgress({ done: 1, updated: 1 })
+    await finishSyncRun()
     await refresh()
     ElMessage.success('Cookie 覆盖成功')
-  } catch {
-    ElMessage.error('覆盖失败')
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '覆盖失败'
+    pushSyncLog('error', msg, label)
+    updateSyncProgress({ done: 1, failed: 1 })
+    await finishSyncRun()
+    ElMessage.error(msg)
   }
 }
 async function doUpdate(s: Site): Promise<void> {
+  if (isSyncRunning()) {
+    ElMessage.info('已有同步任务正在进行，请稍候')
+    return
+  }
+  const label = siteLabel(s)
+  startSyncRun('single', `更新站点：${label}`, 1)
+  pushSyncLog('info', '开始更新 Cookie / UA', label)
   try {
-    const result = await syncSiteToServer(s, { customAliases: customAliasesCache.value })
+    const result = await syncSiteToServer(s, {
+      customAliases: customAliasesCache.value,
+      onStep: (step) => pushSyncLog('info', step, label),
+    })
     if (result.ok) {
+      pushSyncLog('success', '更新成功', label)
+      updateSyncProgress({ done: 1, updated: 1 })
+      await finishSyncRun()
       await refresh()
       ElMessage.success('站点信息更新成功')
     } else {
+      pushSyncLog('error', result.message || '更新失败', label)
+      updateSyncProgress({ done: 1, failed: 1 })
+      await finishSyncRun()
       ElMessage.error(result.message || '更新失败')
     }
-  } catch {
-    ElMessage.error('更新失败')
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '更新失败'
+    pushSyncLog('error', msg, label)
+    updateSyncProgress({ done: 1, failed: 1 })
+    await finishSyncRun()
+    ElMessage.error(msg)
   }
 }
 function doLogin(s: Site): void {

@@ -1,0 +1,312 @@
+/* 同步日志弹窗：420×540 弹窗内的全屏日志页 */
+:global(.sync-log-dialog-modal.el-overlay) {
+  left: 0 !important;
+  top: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: auto !important;
+  height: auto !important;
+  background: rgba(15, 23, 42, 0.32) !important;
+}
+
+:global(.sync-log-dialog.el-dialog.is-fullscreen),
+:global(.sync-log-dialog.el-dialog) {
+  position: absolute !important;
+  left: 0 !important;
+  top: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  margin: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  display: flex !important;
+  flex-direction: column;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: hidden;
+  background: var(--mp-color-surface);
+}
+
+:global(.sync-log-dialog .el-dialog__header) {
+  flex-shrink: 0;
+  padding: 10px 12px 8px;
+  margin-right: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--mp-color-border) 70%, transparent);
+}
+
+:global(.sync-log-dialog .el-dialog__headerbtn) {
+  top: 10px;
+  right: 10px;
+  width: 28px;
+  height: 28px;
+}
+
+:global(.sync-log-dialog .el-dialog__title) {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mp-color-text-strong);
+}
+
+:global(.sync-log-dialog .el-dialog__body) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+:global(.sync-log-dialog .el-dialog__footer) {
+  flex-shrink: 0;
+  padding: 8px 12px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--mp-color-border) 70%, transparent);
+}
+
+.sync-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 8px;
+  overflow: hidden;
+  color: var(--mp-color-text);
+}
+
+.sync-log-summary {
+  flex-shrink: 0;
+  padding: 9px 10px 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--mp-color-surface-2) 88%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mp-color-border) 74%, transparent);
+}
+
+.sync-log-summary-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.sync-log-summary-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mp-color-text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sync-log-summary-percent {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--mp-color-text-secondary);
+}
+
+.sync-log-summary-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11px;
+}
+
+.sync-log-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--mp-color-border) 45%, transparent);
+  color: var(--mp-color-text-secondary);
+}
+
+.sync-log-chip.is-ok {
+  color: var(--mp-color-success);
+}
+
+.sync-log-chip.is-bad {
+  color: var(--mp-color-danger);
+}
+
+.sync-log-chip.is-skip {
+  color: var(--mp-color-warning);
+}
+
+.sync-log-chip.is-count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-log-running {
+  color: var(--mp-color-info);
+}
+
+.sync-log-summary-line {
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--mp-color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sync-log-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.sync-log-toolbar-title {
+  color: var(--mp-color-text-secondary);
+}
+
+.sync-log-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 11px;
+  color: var(--mp-color-primary-soft);
+  cursor: pointer;
+}
+
+.sync-log-link:hover {
+  text-decoration: underline;
+}
+
+.sync-log-link.is-danger {
+  color: var(--mp-color-danger);
+}
+
+.sync-log-collapse {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  border-top: 1px solid color-mix(in srgb, var(--mp-color-border) 60%, transparent);
+  border-bottom: 0;
+}
+
+:global(.sync-log-collapse .el-collapse-item__header) {
+  padding: 6px 2px;
+  height: auto;
+  min-height: 40px;
+  line-height: 1.35;
+  border-bottom: 1px solid color-mix(in srgb, var(--mp-color-border) 55%, transparent);
+  background: transparent;
+  color: var(--mp-color-text);
+}
+
+:global(.sync-log-collapse .el-collapse-item__wrap) {
+  border-bottom: 1px solid color-mix(in srgb, var(--mp-color-border) 55%, transparent);
+  background: transparent;
+}
+
+:global(.sync-log-collapse .el-collapse-item__content) {
+  padding: 6px 2px 8px;
+}
+
+.sync-log-run {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sync-log-run-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mp-color-text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sync-log-run-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--mp-color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-log-run-live {
+  color: var(--mp-color-info);
+}
+
+.sync-log-list {
+  max-height: 300px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sync-log-line {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.sync-log-time {
+  flex-shrink: 0;
+  color: var(--mp-color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-log-site {
+  flex-shrink: 0;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--mp-color-text-secondary);
+}
+
+.sync-log-msg {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.sync-log-line.is-success .sync-log-msg {
+  color: var(--mp-color-success);
+}
+
+.sync-log-line.is-warn .sync-log-msg {
+  color: var(--mp-color-warning);
+}
+
+.sync-log-line.is-error .sync-log-msg {
+  color: var(--mp-color-danger);
+}
+
+.sync-log-empty {
+  padding: 10px 2px;
+  font-size: 11px;
+  color: var(--mp-color-text-muted);
+}
+
+.sync-log-empty.is-page {
+  padding: 24px 0;
+  text-align: center;
+}
+
+.sync-log-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sync-log-footer-note {
+  font-size: 10.5px;
+  color: var(--mp-color-text-muted);
+}
